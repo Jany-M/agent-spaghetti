@@ -161,11 +161,10 @@ A paid model asks first, like hand-offs. Every request is in **Runs**.
 | What | Status |
 |---|---|
 | Set up by itself, model listed, gateway key accepted | works |
-| Naming a tool (`kilo …`, `cline …`, `opencode …`) | reaches the tool |
-| The tool gets your open folder and attached files | not yet: the tool may not find your files |
-| A small local model deciding to hand off | unreliable: it sometimes answers itself or ignores the named tool |
-| Chains (`kilo … then cline …`) and paid tools from VS Code | not yet |
-| Next | Agent Spaghetti reads the message itself and hands it off (no local model in between), with your folder and files |
+| Naming a tool (`cline …`): it gets your open folder and attached files, and its answer comes back in the chat | works |
+| Chains (`kilo … then cline …`) and paid tools from the VS Code chat | built, not tested live yet |
+| A named tool at its usage limit: the next free one answers | built, not tested live yet |
+| A message that names no tool | goes to your loaded local model only; not handed to other tools yet |
 
 **Also to do:** Claude Desktop tests; a Metrics view (tokens saved on free tools, paid calls and their cost).
 
