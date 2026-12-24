@@ -13,7 +13,7 @@ import { Consent } from '../../packages/core/src/consent.ts';
 import { Settings } from '../../packages/core/src/settings.ts';
 import { Ledger } from '../../packages/core/src/ledger.ts';
 import { Runner } from '../../packages/core/src/runner.ts';
-import { Gateway, KEY_PREFIX, cwdOf, lastUserText, resolveRoute } from '../../packages/core/src/gateway.ts';
+import { Gateway, KEY_PREFIX, cwdOf, lastUserText, resolveRoute, talkSoFar } from '../../packages/core/src/gateway.ts';
 
 const T = (id: string, cost: Target['cost'], models: string[]): Target => ({ id, name: id, kind: 'model', cost, envId: 'w', models, engine: 'openai', resumable: false });
 test('resolveRoute: target:model, a loaded model id, the tool\'s route, auto = best-ranked; clear errors', () => {
@@ -202,6 +202,42 @@ test('a chat message that names a tool goes to that tool (and `then` hops), and 
     assert.deepEqual(cap.map(e => e.data.what), ['request', 'read']);
     assert.deepEqual([cap[0].data.lastUser, (cap[1].data.directive as { target: string }).target], ['alpha again', 'alpha']);
   } finally { await gateway.close(); }
+});
+
+test('a chat message that names no tool: routed to one when routing says so, with the conversation; steps show while it works; titles and tool turns stay with the model', async () => {
+  const store = new Store(':memory:'), settings = new Settings(store), bus = new Bus(store), started: Array<Record<string, any>> = [], asked: string[] = [];
+  let handsOff = true;
+  const started1 = (data: object) => bus.emit({ ts: 1, type: 'run.started', envId: 'hub', source: 'runner', data: data as Record<string, unknown> });
+  const runner = { targets: () => [], begin: async (_who: string, req: Record<string, any>) => { started.push(req); return { id: 7, done: new Promise(r => setTimeout(() => {
+      started1({ id: 8, target: 'alpha', reason: 'write the page', parentRunId: 7, chainId: 8 }); started1({ id: 9, target: 'other', kind: 'docs', parentRunId: null, chainId: 9 });
+      r({ id: 7, target: 'boss', outcome: 'done' }); }, 10)) }; },
+    result: () => 'Done.', notesOf: () => [], cancel: () => true, offerLoad: () => null } as unknown as Runner;
+  const chatTool = (id: string, cwd?: string) => ({ source: 'builtin', manifest: { id, speaks: { openaiClient: { setup: '', cwd } } } } as unknown as Integration);
+  const gateway = new Gateway({ settings, store, bus, runner, integrations: () => [chatTool('vscode', 'Folder: (.+)'), chatTool('coder')], handsOff: (_s, req) => { asked.push(req.task); return handsOff; } });
+  const probe = createServer(); await new Promise<void>(r => probe.listen(0, '127.0.0.1', () => r()));
+  const port = (probe.address() as { port: number }).port; await new Promise<void>(r => probe.close(() => r()));
+  settings.set('gateway.port', port); await gateway.sync();
+  const key = gateway.key('vscode', true)!, coder = gateway.key('coder', true)!, tools = [{ type: 'function' }];
+  const call = (body: object, k = key) => fetch(`http://127.0.0.1:${port}/v1/chat/completions`, { method: 'POST', headers: { authorization: `Bearer ${k}`, 'content-type': 'application/json' }, body: JSON.stringify({ model: 'auto', ...body }) });
+  const chat = [{ role: 'user', content: 'Build a page' }, { role: 'assistant', content: 'Built.' }, { role: 'user', content: 'Now make the button blue' }];
+  try {
+    const s = await (await call({ stream: true, tools, messages: chat })).text();
+    assert.deepEqual([started[0].target, started[0].task, started[0].context], ['auto', 'Now make the button blue', 'The conversation so far:\nUser: Build a page\n\nAssistant: Built.']);
+    const said = s.split('\n').filter(l => l.startsWith('data: {')).map(l => JSON.parse(l.slice(6)).choices[0].delta.content ?? '').join('');
+    assert.equal(said, '*→ alpha: write the page*\n\nDone.', 'its steps, not another chain\'s');
+    const noModel = async (body: object) => (await call(body)).status;
+    assert.deepEqual([await noModel({ messages: chat }), await noModel({ tools, messages: [...chat, { role: 'assistant', content: '' }, { role: 'tool', content: 'x' }] })], [404, 404], 'to the model (none loaded here)');
+    assert.equal((await call({ tools, messages: chat }, coder)).status, 404, 'an agent that uses the gateway as its LLM gets a model, never another tool');
+    settings.set('gateway.routes', ['vscode=lms:m1']);
+    assert.equal(await noModel({ tools, messages: chat }), 404, 'a model set for the tool is kept');
+    settings.set('gateway.routes', []); handsOff = false;
+    assert.equal(await noModel({ tools, messages: chat }), 404);
+    assert.deepEqual([asked.length, started.length], [2, 1]);
+    settings.set('planner', 'boss');
+    await (await call({ messages: [{ role: 'user', content: 'planner rebuild the site' }] })).text();
+    assert.deepEqual([started[1].target, started[1].task, started[1].context], ['planner', 'rebuild the site', undefined]);
+  } finally { await gateway.close(); }
+  assert.equal(talkSoFar([{ role: 'user', content: 'a' }, { role: 'user', content: 'b' }]), '', 'a first message has none');
 });
 
 test('cwdOf: the folder attached files share', () => {

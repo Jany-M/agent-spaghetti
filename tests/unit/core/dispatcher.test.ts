@@ -29,16 +29,16 @@ function setup(queues: Record<string, { waiting: number; running: number }> = {}
   const store = new Store(':memory:'), bus = new Bus(store), consent = new Consent(bus), settings = new Settings(store), ledger = new Ledger(store), host = fakeEnv({});
   let dispatcher!: Dispatcher;
   const runner = new Runner({ bus, consent, ledger, settings, resultsDir: mkdtempSync(join(tmpdir(), 'as-disp-')), host: () => host, snapshot: () => snap, integrations: () => agents,
-    route: (s, r, w) => dispatcher.route(s, r, w),
+    route: (s, r, w, f) => dispatcher.route(s, r, w, f),
     runOn: (_e, id, req, o) => agents.find(a => a.manifest.id === id)!.module!.run!(host, det(agents.find(a => a.manifest.id === id)!), req, { ...o, inventory: { installed: [], processes: [], listening: [], env: {}, partial: [] } }) });
   dispatcher = new Dispatcher({ runner, settings, bus, ledger, live: () => ({ queues }) as never });
   const actions = () => store.eventsSince(0).filter(e => e.type === 'dispatcher.action').map(e => e.data);
-  return { store, settings, ledger, runner, dispatcher, actions };
+  return { store, settings, ledger, runner, dispatcher, actions, consent };
 }
 const T = (id: string, models: string[] = []): Target => ({ id, name: id, kind: 'agent', cost: 'free', envId: 'w', models, engine: 'module', resumable: false });
 
 test('routePrompt and parseRoute: one id from the list (optionally :model); anything else is no pick', () => {
-  assert.match(routePrompt('do x', [T('a', ['m1'])]), /- a: a, agent, free, models: m1\n\nTask:\ndo x$/);
+  assert.match(routePrompt('do x', [T('a', ['m1'])]), /- a: a, agent, free, opens and changes files, agents: m1\n\nTask:\ndo x$/);
   assert.deepEqual(parseRoute(' `a:m1`.\nbecause', [T('a', ['m1'])]), { target: 'a', model: 'm1' });
   assert.deepEqual(parseRoute('a:zz', [T('a', ['m1'])]), { target: 'a' });
   assert.equal(parseRoute('I would pick b', [T('a')]), null);
@@ -159,4 +159,56 @@ test('usage limits: a named free tool at its limit goes to the next free one (ne
   found = dets.map(d => (d.integration === 'two' ? { ...d, fallbacks: ['r/free', 'own/free'], accounts: { ...acc, 'own/free': 'own:free' } } : d));
   settings.setLimits({});
   assert.deepEqual(await ask('two'), ['two', 'two did it', 0, 'two:r/free two:own/free'], 'its own next free option first');
+});
+
+const HEAVY = 'Migrate the whole app to the new architecture';
+const planning = (connected = true) => { const d = snap.detections.find(x => x.integration === 'paid')!; d.connected = connected; return () => { delete d.connected; }; };
+const asked = async (s: ReturnType<typeof setup>) => { for (let i = 0; i < 200 && !s.consent.pending().length; i++) await new Promise(r => setTimeout(r, 5)); return s.consent.pending()[0]; };
+test('planner: off by default; set, it gets heavy tasks and those that name it, with the steps to hand out; its own steps never go back to it', async () => {
+  const s = setup(), restore = planning();
+  try {
+    await assert.rejects(s.runner.begin('cli', { target: 'planner', task: 'x' }), /planner: none is set/);
+    assert.notEqual(s.ledger.get((await s.runner.begin('cli', { target: 'auto', task: 'x', difficulty: 'light' })).id)!.target, 'paid');
+    s.settings.set('planner', 'paid');
+    const r = await s.runner.begin('cli', { target: 'auto', task: HEAVY });
+    const q = await asked(s);
+    assert.deepEqual([q.resource, s.ledger.get(r.id)!.target], ['paid', 'paid'], 'a paid planner asks first');
+    s.consent.respond(q.id, true, 'once');
+    assert.equal((await r.done).outcome, 'done');
+    assert.match(s.runner.taskText(r.id)!, /^You are the planner[\s\S]*## Task\nMigrate the whole app/);
+    const step = await s.runner.begin('paid', { target: 'auto', task: HEAVY, parentRunId: r.id });
+    assert.notEqual(s.ledger.get(step.id)!.target, 'paid', 'a step is not planned again');
+    await assert.rejects(s.runner.begin('coder', { target: 'planner', task: 'x', parentRunId: r.id }), /already one of its steps/);
+    assert.equal(s.ledger.get((await s.runner.begin('cli', { target: 'auto', task: 'fix a typo', difficulty: 'light' })).id)!.target, 'coder', 'an easy task goes straight to a free tool');
+  } finally { restore(); }
+  const off = planning(false);
+  try { await assert.rejects(s.runner.begin('cli', { target: 'planner', task: 'x' }), /paid is not connected/); } finally { off(); }
+});
+test('planner: turned down, the task goes on with a free tool and the caller is told', async () => {
+  const s = setup(), restore = planning(); s.settings.set('planner', 'paid');
+  try {
+    const r = await s.runner.begin('cli', { target: 'auto', task: HEAVY });
+    s.consent.respond((await asked(s)).id, false);
+    const last = await r.done;
+    assert.deepEqual([last.target, last.outcome, s.runner.notesOf(r.id)], ['coder', 'done', ['paid was not allowed: coder did this instead']]);
+    assert.equal(s.runner.taskText(last.id), HEAVY, 'the plain task, not the planner\'s');
+    const named = await s.runner.begin('cli', { target: 'planner', task: 'x' });
+    s.consent.respond((await asked(s)).id, false);
+    assert.equal((await named.done).outcome, 'denied', 'named by the user: no means no');
+  } finally { restore(); }
+});
+test('stopping a run stops the steps it handed out', async () => {
+  const s = setup();
+  const r = await s.runner.begin('cli', { target: 'coder', task: 'hang a' }), step = await s.runner.begin('coder', { target: 'helper', task: 'hang b', parentRunId: r.id });
+  await new Promise(x => setTimeout(x, 20));
+  s.runner.cancel(r.id);
+  assert.deepEqual([(await r.done).outcome, (await step.done).outcome], ['cancelled', 'cancelled']);
+});
+test('handsOff: a chat message goes to a tool for work in the folder, web research or a job above the loaded model; talk stays with the model', () => {
+  const s = setup();
+  const ask = (task: string, o = {}) => s.dispatcher.handsOff('ide', { target: 'auto', task, cwd: '/w', ...o });
+  assert.equal(ask('ok thanks'), true, 'no model loaded: a tool');
+  const real = s.runner.targets.bind(s.runner);
+  s.runner.targets = () => [{ ...T('lms', ['small-7b']), kind: 'model', engine: 'openai' }, ...real()];
+  assert.deepEqual([ask('ok thanks'), ask('The login button stopped working'), ask('Add a dark mode'), ask('What does this say?', { files: ['/w/a.md'] }), ask('Correct the spelling please', { cwd: undefined })], [false, true, true, true, false]);
 });

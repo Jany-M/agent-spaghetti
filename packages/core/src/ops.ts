@@ -143,8 +143,13 @@ export const handlers: Handlers = {
   },
   shutdown: (_i, s) => { setImmediate(() => s.shutdown()); return { stopping: true }; },   // answer first, then stop
   delegate: async (i, s) => {
-    const { source, waitMs, ...req } = i;
+    const { source, waitMs, from, ...req } = i;
     need(req.task, 'task'); req.target ||= AUTO;                // no target: Agent Spaghetti picks
+    if (from?.length) req.context = [req.context, ...from.map(Number).map(id => {   // earlier results go along by run id, so the caller need not repeat them
+      const v = chainView(s, id);
+      if (!v.result) throw new Error(`run ${id} has no result to pass on (${v.run.outcome})`);
+      return `### Result of run ${id} (${v.run.target})\n${v.result}`;
+    })].filter(Boolean).join('\n\n');
     const { id, done } = await s.runner.begin(source || 'cli', { ...req, parentRunId: req.parentRunId ? Number(req.parentRunId) : undefined, chainId: undefined });
     s.runner.watch(id);                                       // the caller waits or polls next: a quick result is returned to it
     if (Number(waitMs) > 0) { await Promise.race([done, new Promise(r => setTimeout(r, Number(waitMs)))]); s.runner.watch(id); }
@@ -273,6 +278,7 @@ function settingsView(s: Services): SettingsOut {
     tools: () => tools,
     clients: () => tools.filter(t => snapshot(s)?.detections.some(d => d.integration === t.value && d.connected !== undefined)),   // found and connectable here
     kinds: () => HANDOFF_KINDS.map(k => ({ value: k, label: k })),
+    planners: () => s.runner.targets().filter(t => t.kind === 'agent' && t.connected).map(t => ({ value: t.id, label: `${t.name} (${t.cost})` })),
     models: () => rankTargets(s.runner.targets().filter(t => t.kind === 'model')).flatMap(t => t.models.map(m => ({ value: `${t.id}:${m}`, label: `${t.name}: ${m}` }))),
   };
   return Object.fromEntries(Object.entries(s.settings.all()).map(([k, { choices, ...v }]) => [k, choices

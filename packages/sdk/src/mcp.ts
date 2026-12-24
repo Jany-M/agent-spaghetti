@@ -13,7 +13,7 @@ import { uriPath } from './match.ts';
 import { OPS, type OpId, type RunView } from './ops.ts';
 import { offloadText, rankTargets } from './routing.ts';
 import { validate } from './schema.ts';
-import { AUTO, HANDOFF_KINDS, VERSION, type Target } from './types.ts';
+import { AUTO, HANDOFF_KINDS, PLANNER, VERSION, isPseudo, type Target } from './types.ts';
 import { SCOPE_LABEL, type ConsentScope } from './permissions.ts';
 
 export const MCP_VERSION = '2026-07-28';
@@ -46,7 +46,7 @@ export function describeRun(v: RunView): ReturnType<typeof text> {
 }
 /** What a user can pick for a target: every target, its models, and auto (best-ranked first). */
 export const targetChoices = (ts: Target[]) => [...rankTargets(ts).flatMap(t => [{ value: t.id, label: `${t.name} (${t.cost})` },
-  ...t.models.map(m => ({ value: `${t.id}:${m}`, label: `${t.name}: ${m}` }))]), { value: AUTO, label: 'Let Agent Spaghetti choose' }];
+  ...t.models.map(m => ({ value: `${t.id}:${m}`, label: `${t.name}: ${m}` }))]), { value: AUTO, label: 'Let Agent Spaghetti choose' }, { value: PLANNER, label: 'Your planner: splits it, free tools do the steps' }];
 const targetCard = (t: Target) => `# ${t.name} (target \`${t.id}\`)\n\n${t.kind}, ${t.cost}, takes tasks through ${t.engine}${t.models.length ? `; models/agents: ${t.models.join(', ')}` : ''}.\n\n`
   + `Hand the task to it with the agent-spaghetti \`delegate\` tool (target \`${t.id}\`).`;
 const elicit = (message: string, name: string, title: string, options: Array<{ value: string; label: string }>) => ({ method: 'elicitation/create', params: { mode: 'form', message,
@@ -94,7 +94,7 @@ export function mcpHandler(client: HubClient, o: BridgeOpts, send: Send) {
     if (!runId) {
       if (!a.cwd && x.can('roots')) a.cwd = uriPath((await x.ask({ roots: { method: 'roots/list', params: {} } }, state())).roots?.roots?.[0]?.uri ?? '');
       const ts = await client.call('targets');
-      if ((!a.target || (a.target !== AUTO && !ts.some(t => t.id === String(a.target).split(':')[0]))) && x.can('elicitation') && ts.length) {
+      if ((!a.target || (!isPseudo(a.target) && !ts.some(t => t.id === String(a.target).split(':')[0]))) && x.can('elicitation') && ts.length) {
         const r = (await x.ask({ target: elicit(`Agent Spaghetti: who should do this?\n\n${String(a.task).slice(0, 300)}`, 'target', 'Target', targetChoices(ts)) }, state())).target;
         if (r?.action !== 'accept') return text('Not handed off: no target picked.', true);
         a.target = r.content.target;
@@ -111,6 +111,7 @@ export function mcpHandler(client: HubClient, o: BridgeOpts, send: Send) {
     const until = Date.now() + (o.waitMs ?? 100_000);
     for (let n = 1; ; n++) {
       const v = (await client.call('runs', { id: runId, watch: true, source: who })).final!;
+      if (v.run.outcome === 'done') return { content: [...describeRun(v).content, ...text(`(run ${v.id})`).content] };   // its id: to pass the result on (`from`) or to grade it
       if (v.run.outcome !== 'running' || Date.now() >= until) return describeRun(v);
       const q = (await client.call('status')).consents.find(c => c.subject === who && c.action === 'run' && c.resource === v.run.target);
       if (q && !offered && x.can('elicitation')) {                 // the same question as in the tray; the first answer wins

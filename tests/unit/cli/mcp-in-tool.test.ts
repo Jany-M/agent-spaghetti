@@ -33,9 +33,9 @@ test('prompt, completion, resources and instructions: the same targets as everyw
   const get: any = await h({ jsonrpc: '2.0', id: 3, method: 'prompts/get', params: { name: 'delegate', arguments: { target: 'lms:m1', task: 'sum up', then: 'paid' }, _meta: meta() } });
   assert.match(get.result.messages[0].content.text, /^Hand this off with the agent-spaghetti `delegate` tool: target `lms:m1`, then `paid`\. Pass my open workspace as `cwd`.*\n\nTask: sum up$/s);
   const c = async (name: string, value: string) => ((await h({ jsonrpc: '2.0', id: 4, method: 'completion/complete', params: { ref: { type: 'ref/prompt', name: 'delegate' }, argument: { name, value }, _meta: meta() } })) as any).result.completion.values;
-  assert.deepEqual(await c('target', ''), ['lms', 'lms:m1', 'paid', 'auto'], 'free first, models, auto last');
+  assert.deepEqual(await c('target', ''), ['lms', 'lms:m1', 'paid', 'auto', 'planner'], 'free first, models, then what Agent Spaghetti picks');
   assert.deepEqual(await c('target', 'L'), ['lms', 'lms:m1']);
-  assert.deepEqual(await c('then', 'lms, p'), ['lms,paid'], 'the last of a comma list');
+  assert.deepEqual(await c('then', 'lms, p'), ['lms,paid', 'lms,planner'], 'the last of a comma list');
   assert.deepEqual(await c('kind', 're'), ['review', 'research', 'refactor']);
   assert.deepEqual(await c('task', 'x'), []);
   const res: any = await h({ jsonrpc: '2.0', id: 5, method: 'resources/list', params: { _meta: meta() } });
@@ -56,7 +56,7 @@ test('2026-07-28: roots and a target picked in the tool come back with the retry
   assert.deepEqual([r1.resultType, Object.keys(r1.inputRequests)], ['input_required', ['roots']]);
   const r2 = await call(2, { inputResponses: { roots: { roots: [{ uri: 'file:///e%3A/proj' }] } }, requestState: r1.requestState });
   assert.deepEqual(Object.keys(r2.inputRequests), ['target']);
-  assert.deepEqual(r2.inputRequests.target.params.requestedSchema.properties.target.oneOf.map((o: any) => o.const), ['lms', 'lms:m1', 'paid', 'auto']);
+  assert.deepEqual(r2.inputRequests.target.params.requestedSchema.properties.target.oneOf.map((o: any) => o.const), ['lms', 'lms:m1', 'paid', 'auto', 'planner']);
   const r3 = await call(3, { inputResponses: { target: { action: 'accept', content: { target: 'paid' } } }, requestState: r2.requestState });
   assert.deepEqual(d.calls.find(c => c[0] === 'delegate')![1], { task: 'review it', files: ['a.ts'], cwd: 'e:/proj', target: 'paid', source: 'vscode', parentRunId: undefined, waitMs: 0 });
   assert.deepEqual(Object.keys(r3.inputRequests), ['approve'], 'the paid question, asked in the tool');

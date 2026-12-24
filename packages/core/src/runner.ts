@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { AgentInfo, ConsentScope, Delivery, Detection, Environment, Integration, Limit, RunEvent, RunOutcome, RunRequest, RunRow, Snapshot, Target } from '@agent-spaghetti/sdk';
-import { AUTO, accountName, agentOn, classifyRequest, envPath, freeModel, limitFor, limitKeys, limitOf, limitText, parseHop, pickModel, programOf, runDecision, withGrants } from '@agent-spaghetti/sdk';
+import { AUTO, PLANNER, accountName, agentOn, classifyRequest, envPath, freeModel, isPseudo, limitFor, limitKeys, limitOf, limitText, parseHop, pickModel, programOf, runDecision, splitTask, withGrants } from '@agent-spaghetti/sdk';
 import type { Bus } from './bus.ts';
 import type { Consent } from './consent.ts';
 import type { Ledger } from './ledger.ts';
@@ -41,7 +41,7 @@ export function targets(d: Pick<RunnerDeps, 'host' | 'snapshot' | 'integrations'
     const i = byId.get(det.integration);
     if (!i || det.unready || out.some(t => t.id === det.integration)) continue;
     const models = snap.backends.filter(b => b.integration === det.integration && b.reachableFrom.includes(hostId)).map(b => b.model);
-    const extra = { ...(i.manifest.abilities?.includes('web') ? { web: true as const } : {}), ...(det.loads ? { loads: det.loads } : {}), ...(det.fallbacks ? { fallbacks: det.fallbacks } : {}) };
+    const extra = { ...(i.manifest.abilities?.includes('web') ? { web: true as const } : {}), ...(det.connected ? { connected: true as const } : {}), ...(det.loads ? { loads: det.loads } : {}), ...(det.fallbacks ? { fallbacks: det.fallbacks } : {}) };
     const sp = i.manifest.speaks, engine = sp?.acp ? 'acp' : i.module?.run ? 'module' : sp?.chat ? 'chat' : null;   // a tool's best engine (ADR 0010 §2)
     if (sp?.openai && models.length) out.push({ id: det.integration, name: det.name, kind: 'model', cost: det.cost, envId: hostId, models, engine: 'openai', resumable: false });
     else if (engine && running.has(det.envId) && programOf(det, (sp?.acp ?? (engine === 'chat' ? sp?.chat : undefined))?.command[0] ?? i.manifest.detect?.bin?.[0]))
@@ -72,7 +72,7 @@ const INLINE_MS = 5000;   // a caller that polled this recently is still waiting
 export class Runner {
   private d: RunnerDeps;
   private offered = new Map<string, number>();   // server → when the user was last asked to load a model there
-  private running = new Map<number, { ac: AbortController; done: Promise<RunRow>; target: string; source: string; chainId: number; at: number }>();
+  private running = new Map<number, { ac: AbortController; done: Promise<RunRow>; target: string; source: string; chainId: number; parent?: number; at: number }>();
   private retries = new Map<number, string>();                                               // stuck hop → the target that takes it over
   private escalated = new Set<number>();                                                     // chains that already escalated once
   private notes = new Map<number, string[]>();                                               // chain → notesOf
@@ -87,7 +87,7 @@ export class Runner {
   start(source: string, req: RunRequest, o: StartOpts = {}): { id: number; done: Promise<RunRow> } {
     const t = this.targets().find(x => x.id === req.target);
     if (!t) throw new Error(`unknown or unavailable target ${req.target} (see: targets)`);
-    for (const hop of req.then ?? []) if (parseHop(hop).target !== AUTO && !this.targets().some(x => x.id === parseHop(hop).target)) throw new Error(`unknown or unavailable target ${parseHop(hop).target} in then (see: targets)`);
+    for (const hop of req.then ?? []) if (!isPseudo(parseHop(hop).target) && !this.targets().some(x => x.id === parseHop(hop).target)) throw new Error(`unknown or unavailable target ${parseHop(hop).target} in then (see: targets)`);
     // JEV (finish-line plan, Part I): the caller's kind and difficulty when valid, else the default rules; a chain's later hops keep it.
     const c = classifyRequest(req);
     const kind = c.kind;
@@ -110,9 +110,10 @@ export class Runner {
     if (o.note) this.note(chainId, o.note);
     req = { ...req, chainId, jobId: req.jobId ?? `chain-${chainId}` };      // "Allow for this job" covers the whole chain
     const ac = new AbortController();
+    ac.signal.addEventListener('abort', () => { for (const r of this.running.values()) if (r.parent === id) r.ac.abort(new Error('cancelled')); });   // its steps stop with it
     this.emit('run.started', id, { source, target: t.id, kind, difficulty: c.difficulty, classifiedBy: c.by, confidence: c.confidence, reason: req.reason ?? null, parentRunId: req.parentRunId ?? null, chainId, next: req.then?.[0] ?? null });
     const hop = this.run(id, source, t, req, ac, o).finally(() => this.running.delete(id));
-    this.running.set(id, { ac, done: hop, target: t.id, source, chainId, at: Date.now() });
+    this.running.set(id, { ac, done: hop, target: t.id, source, chainId, parent: req.parentRunId, at: Date.now() });
     void hop.then(r => this.next(r, req));
     return { id, done: this.chains.get(chainId)!.done };
   }
@@ -149,7 +150,7 @@ export class Runner {
       const x = await this.instead(source, req, named!, 'busy with another task', { without: [named!.id], free: false }).catch(() => null);
       return x ? this.start(source, x.req, { ...o, note: x.note }) : this.start(source, req, o);
     }
-    if (!named) this.offerLoad(source, { need: Math.round(req.task.length / 4) });
+    if (!named && req.target !== PLANNER) this.offerLoad(source, { need: Math.round(req.task.length / 4) });
     return this.start(source, named || !this.d.route ? req : await this.d.route(source, req), o);
   }
   /** A local model server needs a model: up with nothing loaded (`o.reload` absent), or one loaded with too little room for a request of `o.need` tokens
@@ -193,7 +194,7 @@ export class Runner {
     const over = this.retries.get(row.id);
     if (over) {
       this.retries.delete(row.id);
-      try { this.start(row.source, { ...req, target: over, model: undefined, session: undefined, chosen: true }); return; }
+      try { this.start(row.source, { ...req, target: over, model: undefined, session: undefined, chosen: true, split: undefined }); return; }
       catch (e) { this.d.ledger.update(row.id, { error: `${row.error}; not handed over: ${(e as Error).message}` }); }
     }
     // A usage limit (sdk/limits.ts, noted by run()): the same tool's next free option, else the next target; a free tool the user named is
@@ -211,16 +212,20 @@ export class Runner {
       } catch (e) { this.d.ledger.update(row.id, { error: `${row.error}; not handed on: ${(e as Error).message}` }); }
     }
     // Escalation (routing.escalate): a target Agent Spaghetti chose failed or answered nothing → the next in the ranking, once per chain.
-    const empty = row.outcome === 'done' && !this.d.ledger.result(row)?.trim();
-    if (!limit && req.chosen && (row.outcome === 'error' || empty) && this.d.route && this.d.settings.get('routing.escalate') && !this.escalated.has(req.chainId!)) {
+    // One that costs money and was turned down (or got no answer): the task goes on, on free tools only.
+    const empty = row.outcome === 'done' && !this.d.ledger.result(row)?.trim(), refused = t?.cost !== 'free' && (row.outcome === 'denied' || row.outcome === 'expired');
+    if (!limit && req.chosen && (row.outcome === 'error' || empty || refused) && this.d.route && this.d.settings.get('routing.escalate') && !this.escalated.has(req.chainId!)) {
       this.escalated.add(req.chainId!);
-      try { this.start(row.source, await this.d.route(row.source, { ...req, target: AUTO, model: undefined, session: undefined }, [row.target])); return; }
+      try {
+        const x = await this.d.route(row.source, { ...req, target: AUTO, model: undefined, session: undefined }, [row.target], refused);
+        this.start(row.source, x, refused ? { note: `${t?.name ?? row.target} was not allowed: ${this.targets().find(y => y.id === x.target)?.name ?? x.target} did this instead` } : {}); return;
+      }
       catch (e) { this.d.ledger.update(row.id, { error: `${row.error ?? 'no answer'}; not escalated: ${(e as Error).message}` }); }
     }
     const [hop, ...rest] = req.then ?? [];
     if (row.outcome === 'done' && hop) {
       try {
-        await this.begin(row.target, { ...req, ...parseHop(hop), session: undefined, chosen: undefined, context: this.d.ledger.result(row), then: rest, task: req.thenTasks?.[0] || req.task, thenTasks: req.thenTasks?.slice(1), parentRunId: row.id }); return;
+        await this.begin(row.target, { ...req, ...parseHop(hop), session: undefined, chosen: undefined, split: undefined, context: this.d.ledger.result(row), then: rest, task: req.thenTasks?.[0] || req.task, thenTasks: req.thenTasks?.slice(1), parentRunId: row.id }); return;
       } catch (e) { this.d.ledger.update(row.id, { error: `next hop not started: ${(e as Error).message}` }); }
     }
     const c = this.chains.get(req.chainId!);
@@ -320,7 +325,8 @@ export class Runner {
     const cwd = req.cwd && envPath(req.cwd, kind);
     const files = req.files?.map(f => envPath(isAbs(f) || !req.cwd ? f : `${req.cwd.replace(/[\\/]+$/, '')}/${f}`, kind));
     if (t.kind !== 'model') {
-      return { ...req, cwd, files, task: withContext({ ...req, files: files?.map(f => (cwd ? under(cwd, f) : f)) }) };   // listed relative, kept absolute
+      const task = withContext({ ...req, files: files?.map(f => (cwd ? under(cwd, f) : f)) });   // listed relative, kept absolute
+      return { ...req, cwd, files, task: req.split ? splitTask(task, cwd, this.targets().filter(x => x.id !== t.id)) : task };
     }
     let left = INLINE_MAX;
     const parts: string[] = [];

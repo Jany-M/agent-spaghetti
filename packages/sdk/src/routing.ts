@@ -73,13 +73,21 @@ export function classify(text: string, files = 0, given: { kind?: string; diffic
 export const classifyRequest = (req: Pick<RunRequest, 'task' | 'context' | 'files' | 'kind' | 'difficulty' | 'classification'>): Classification =>
   req.classification ?? classify([req.task, req.context].filter(Boolean).join('\n\n'), req.files?.length ?? 0, req);
 
+/** A short request with nothing attached, sent from an open folder, is about that folder ("The login button stopped working"): an agent can look there,
+ *  a model only sees what it is sent. Shorter ones ("ok thanks") are talk, longer ones bring their own text. */
+export const needsFolder = (req: Pick<RunRequest, 'task' | 'cwd' | 'files'>): boolean => {
+  const n = words(req.task);
+  return !!req.cwd && !req.files?.length && n >= JEV.folder.minWords && n <= JEV.folder.maxWords;
+};
+
 // I2 (finish-line plan, Part I): what a target can handle (its tier), what past runs say about it, and the ranking for one task.
 const R = JEV.route;
 const level = (d: Difficulty) => DIFFICULTIES.indexOf(d);
-/** A model's size in billions from its name ("7b", "e4b", "30B-A3B" → the active 3); null when the name says none. */
+/** A model's size in billions from its name ("7b", "e4b", "30B-A3B" → 30: a mixture of experts does as well as its whole size, its active part says
+ *  how fast it is; SWE-bench Verified: Qwen3.6-35B-A3B 73.4, dense Qwen3.5-27B 75.0, checked 2026-12-24); null when the name says none. */
 export function modelSize(name: string): number | null {
   const m = [...name.matchAll(/(?<![\p{L}\p{N}.])([ae]?)(\d+(?:\.\d+)?)b(?![\p{L}\p{N}])/giu)];
-  const pick = m.find(x => x[1].toLowerCase() === 'a') ?? m.at(-1);
+  const pick = m.findLast(x => x[1].toLowerCase() !== 'a') ?? m.at(-1);
   return pick ? Number(pick[2]) : null;
 }
 /** The hardest task a target takes: the owner's `routing.tiers` entry (`<target>[:model]=<tier>`), else paid → heavy, an agent → medium,
@@ -138,7 +146,7 @@ export function summarizeRuns(rows: RunRow[], now = Date.now()): Record<string, 
     ...(c.ms.length ? { medianMs: c.ms.sort((a, b) => a - b)[Math.floor(c.ms.length / 2)] } : {}) }]));
 }
 /** How to rank (settings `routing.*`, the run record, live queues). `source`: the caller, never its own target. */
-export interface RouteOpts { source?: string; web?: boolean;   // web: the task needs to look things up online (a webKind without its own sources)
+export interface RouteOpts { source?: string; web?: boolean; folder?: boolean;   // web: the task needs to look things up online (a webKind without its own sources); folder: needsFolder
   stats?: Record<string, RunStats>; learn?: boolean; models?: string[]; limits?: Limits;   // models: setting delegate.models
   stretch?: boolean; prefer?: string[]; never?: string[]; tiers?: string[]; queued?(id: string): number;
   busy?(id: string): boolean }                              // an agent working on another task now
@@ -168,14 +176,30 @@ export function route(c: { kind: TaskKind; difficulty: Difficulty; edits?: boole
       : pick.limit ? limitText(pick.limit)
       : t.loads && loaded && !preferred && !pick.model ? `would load ${t.loads} while ${loaded.name} has a model loaded (name it as the target to do that)` : undefined;
     const fit = level(tier) >= need ? 0 : stretch && t.cost === 'free' && level(tier) === need - 1 ? 1 : 2;
-    const offline = !!o.web && !t.web, paid = t.cost === 'metered';
+    const offline = !!o.web && !t.web, blind = !!o.folder && t.kind === 'model', paid = t.cost === 'metered';
     const history = o.learn && s && s.runs >= R.minRuns ? s.rate : 0.5;      // unknown sits between a good and a bad record
     const why = skip ?? [preferred && `your pick for ${c.kind}`, busy && 'busy with another task', t.cost, `${tier} tier${fit === 1 ? ` (stretch: tries a ${difficulty} task, escalates if it fails)` : fit === 2 ? ` (below ${difficulty})` : ''}`,
-      offline && 'no web access (answers from what its model knows)', s && `${c.kind}: ${pct(s)}`].filter(Boolean).join(', ');
+      offline && 'no web access (answers from what its model knows)', blind && 'cannot open the project folder', s && `${c.kind}: ${pct(s)}`].filter(Boolean).join(', ');
     return { r: { target: t, tier, why, ...(s ? { stats: s } : {}), ...(preferred ? { preferred: true as const } : {}), ...(skip ? { skip } : {}) },
-      k: [skip ? 1 : 0, preferred ? 0 : 1, fit === 2 ? 1 : 0, fit === 2 ? -level(tier) : 0, o.web && paid ? 1 : 0, offline ? 1 : 0, busy ? BUSY_RANK : COST_RANK[t.cost], fit, -history, o.queued?.(t.id) ?? 0, i] };
+      k: [skip ? 1 : 0, preferred ? 0 : 1, fit === 2 ? 1 : 0, fit === 2 ? -level(tier) : 0, (o.web || o.folder) && paid ? 1 : 0, Number(offline) + Number(blind), busy ? BUSY_RANK : COST_RANK[t.cost], fit, -history, o.queued?.(t.id) ?? 0, i] };
   }).sort((a, b) => { for (let j = 0; j < a.k.length; j++) if (a.k[j] !== b.k[j]) return a.k[j] - b.k[j]; return 0; }).map(x => x.r);
 }
+
+/** A target in one line, for whoever has to pick one: what it is, what it costs, what it can do. */
+export const targetLine = (t: Target): string => `- ${t.id}: ${t.name}, ${t.kind}, ${t.cost}, ${t.kind === 'agent' ? `opens and changes files${t.web ? ', searches the web' : ''}` : 'answers from the text it is sent'}${
+  t.models.length ? `, ${t.kind === 'agent' ? 'agents' : 'models'}: ${t.models.join(', ')}` : ''}`;
+/** What the planner gets (a request with `split`): the task, and how to hand its steps out. `task`: with its context and files. */
+export const splitTask = (task: string, cwd: string | undefined, targets: Target[]): string => [
+  'You are the planner for the task below. Other tools on this machine do the steps; most are free, your own usage is not. Hand steps out with the',
+  '`delegate` tool of the MCP server `agent-spaghetti`, and keep for yourself what needs judgement: splitting, checking, joining.', '',
+  '1. Look at only as much as you need to split the task. Make as few steps as you can, each one complete on its own: the other tool knows nothing but what you write.',
+  `2. Call \`delegate\` for each: target \`auto\`, or one from the list when only that one can do it; \`kind\`; \`difficulty\` light or medium${cwd ? `; \`cwd\` ${cwd}` : ''}.`,
+  '   Ask for a short answer (what was done, which files, what is open), never for file contents. A step too hard for the others is yours.',
+  '3. A step that builds on an earlier one gets that run\'s id in `from`: its result goes along without you copying it.',
+  '4. If `delegate` says a run is still running, call `run_status` with its id until it ends. If a result is wrong, grade it `poor` and hand the step out once more with',
+  '   better instructions, or do it yourself. Two steps that change the same files go one after the other.',
+  '5. When all steps are done, check the whole and answer the user: the result, and anything that did not work.', '',
+  'Tools now:', ...targets.map(targetLine), '', '## Task', task].join('\n');
 
 // I3: what connected tools are told to hand off on their own, and what that saved.
 /** The standing instruction for a connected tool (MCP server instructions and the delegate tool's description): the kinds of the

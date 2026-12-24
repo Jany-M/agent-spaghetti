@@ -179,6 +179,7 @@ test('claude-cli: read-only unless a folder and an editing kind; stream-json →
   assert.deepEqual(claudeArgs({ target: 'claude-cli', task: 'x' }).slice(4, 6), ['--permission-mode', 'dontAsk']);
   assert.deepEqual(claudeArgs({ target: 'claude-cli', task: 'x', kind: 'code-edit', cwd: '/w' }).slice(4, 6), ['--permission-mode', 'acceptEdits']);
   assert.deepEqual(claudeArgs({ target: 'claude-cli', task: 'x', kind: 'review', cwd: '/w', model: 'opus' }).slice(4), ['--permission-mode', 'dontAsk', '--permission-prompts', 'none', '--model', 'opus']);
+  assert.deepEqual(claudeArgs({ target: 'claude-cli', task: 'x', split: true }).slice(-2), ['--allowedTools', 'mcp__agent-spaghetti'], 'the planner may hand steps out');
   assert.deepEqual(toEvents('{"type":"assistant","parent_tool_use_id":null,"message":{"content":[{"type":"text","text":"hi"},{"type":"tool_use","name":"Read","input":{"file":"a"}}]}}'),
     [{ type: 'text', text: 'hi' }, { type: 'tool', name: 'Read', summary: '{"file":"a"}' }]);
   assert.deepEqual(toEvents('{"type":"assistant","parent_tool_use_id":"t1","message":{"content":[{"type":"text","text":"sub"}]}}'), []);

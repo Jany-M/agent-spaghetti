@@ -2,11 +2,11 @@
 // ranking for one task (fit, cost, stretch, history, queue; skips with why).
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { pickModel, parseDirective, splitMessage, modelSize, offloadText, ownModel, route, savings, summarizeRuns, tierOf, withCosts, type Ranked, type RunRow, type Target } from '@agent-spaghetti/sdk';
+import { needsFolder, splitTask, pickModel, parseDirective, splitMessage, modelSize, offloadText, ownModel, route, savings, summarizeRuns, tierOf, withCosts, type Ranked, type RunRow, type Target } from '@agent-spaghetti/sdk';
 
 const T = (id: string, o: Partial<Target> = {}): Target => ({ id, name: id, kind: 'model', cost: 'free', envId: 'w', models: [], engine: 'openai', resumable: false, ...o });
-test('tiers: model size from its name (active size when stated), paid → heavy, agents → medium, the owner\'s entry wins', () => {
-  assert.deepEqual(['qwen2.5-7b-instruct', 'google/gemma-4-e4b', 'Qwen3-30B-A3B', 'llama-3.3-70b', 'mistral-small', 'phi-3.5-mini'].map(modelSize), [7, 4, 3, 70, null, null]);
+test('tiers: model size from its name (a mixture of experts: its whole size), paid → heavy, agents → medium, the owner\'s entry wins', () => {
+  assert.deepEqual(['qwen2.5-7b-instruct', 'google/gemma-4-e4b', 'Qwen3-30B-A3B', 'llama-3.3-70b', 'mistral-small', 'phi-3.5-mini'].map(modelSize), [7, 4, 30, 70, null, null]);
   assert.deepEqual([T('a', { models: ['x-7b'] }), T('b', { models: ['x-14b'] }), T('c', { models: ['x-70b'] }), T('d', { models: ['x'] }), T('e', { cost: 'metered' }), T('f', { kind: 'agent' })]
     .map(t => tierOf(t)), ['light', 'medium', 'heavy', 'medium', 'heavy', 'medium']);
   assert.equal(tierOf(T('a', { models: ['x-7b'] }), ['a=heavy']), 'heavy');
@@ -103,4 +103,17 @@ test('parseDirective: a message that starts with a tool hands the task to it; `t
   assert.equal(parseDirective('please alpha do it', tools), null);
   assert.equal(parseDirective('alpha', tools), null, 'no task');
   assert.equal(parseDirective('Please write a brief title for the following request: alpha x', tools), null);
+});
+
+test('needsFolder: a short request without files from an open folder is about the folder; talk, long texts and requests with files are not', () => {
+  const at = (task: string, o = {}) => needsFolder({ task, cwd: '/w', ...o });
+  assert.deepEqual([at('The login button stopped working'), at('ok thanks'), at('x '.repeat(200)), at('What does this file say?', { files: ['/w/a.md'] }), at('The login button stopped working', { cwd: undefined })], [true, false, false, false, false]);
+  const model = { id: 'lms', name: 'LMS', kind: 'model', cost: 'free', envId: 'w', models: ['q-12b'], engine: 'openai', resumable: false } as Target, agent = { ...model, id: 'coder', kind: 'agent', models: [], engine: 'acp' } as Target;
+  const order = (folder: boolean) => route({ kind: 'other', difficulty: 'light' }, [model, agent], { folder }).map(r => r.target.id);
+  assert.deepEqual([order(false), order(true)], [['lms', 'coder'], ['coder', 'lms']]);
+  assert.match(route({ kind: 'other', difficulty: 'light' }, [model], { folder: true })[0].why, /cannot open the project folder/, 'still used when no agent can');
+});
+test('splitTask: the planner gets the task, the folder, how to hand steps out and what the tools can do', () => {
+  const t = splitTask('build it', '/w', [{ id: 'a', name: 'A', kind: 'agent', cost: 'free', envId: 'w', models: [], engine: 'acp', resumable: false, web: true }, { id: 'm', name: 'M', kind: 'model', cost: 'free', envId: 'w', models: ['q'], engine: 'openai', resumable: false }]);
+  assert.match(t, /`cwd` \/w\./); assert.match(t, /- a: A, agent, free, opens and changes files, searches the web\n- m: M, model, free, answers from the text it is sent, models: q\n\n## Task\nbuild it$/);
 });

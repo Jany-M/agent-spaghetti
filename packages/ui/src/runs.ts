@@ -1,7 +1,7 @@
 // Runs panel: the run record (results waiting for their caller counted), one run's hand-off chain with where its result went,
 // its result (verdict, cancel), and "New task" (= delegate: a target or auto, further hops, whether the result comes back).
 import { createElement as h, useState } from 'react';
-import { AUTO, DIFFICULTIES, HANDOFF_KINDS, classification, runLine, type Difficulty, type OpIO, type RunRow, type Target, type TaskKind } from '@agent-spaghetti/sdk/web';
+import { AUTO, PLANNER, DIFFICULTIES, isPseudo, HANDOFF_KINDS, classification, runLine, type Difficulty, type OpIO, type RunRow, type Target, type TaskKind } from '@agent-spaghetti/sdk/web';
 import type { Bridge } from './bridge.ts';
 import { useAct, useOp } from './hooks.ts';
 
@@ -22,7 +22,7 @@ export interface RunsProps {
 }
 
 export function RunsView(p: RunsProps) {
-  const t = p.target === AUTO ? null : p.targets.find(x => x.id === p.target) ?? p.targets[0];
+  const t = p.target && isPseudo(p.target) ? null : p.targets.find(x => x.id === p.target) ?? p.targets[0];
   const steps = [...p.targets.flatMap(x => [{ value: x.id, label: `${x.name} (${x.cost})` }, ...x.models.map(m => ({ value: `${x.id}:${m}`, label: `${x.name}: ${m}` }))]),
     { value: AUTO, label: 'Let Agent Spaghetti choose' }];
   const stepLabel = (v: string) => steps.find(s => s.value === v)?.label ?? v;
@@ -35,13 +35,13 @@ export function RunsView(p: RunsProps) {
     h('h2', null, 'New task'),
     p.targets.length ? null : h('div', { className: 'empty' }, 'Nothing to hand tasks to yet: start a model server or install an agent, then rescan.'),
     h('div', { className: 'grid' },
-      h('label', null, 'To', h('select', { name: 'target', value: t?.id ?? AUTO, onChange: (e: { target: { value: string } }) => p.onTarget(e.target.value) },
-        ...p.targets.map(x => h('option', { key: x.id, value: x.id }, `${x.name} (${x.cost})`)), h('option', { key: AUTO, value: AUTO }, 'Let Agent Spaghetti choose'))),
+      h('label', null, 'To', h('select', { name: 'target', value: t?.id ?? (p.target || AUTO), onChange: (e: { target: { value: string } }) => p.onTarget(e.target.value) },
+        ...p.targets.map(x => h('option', { key: x.id, value: x.id }, `${x.name} (${x.cost})`)), h('option', { key: AUTO, value: AUTO }, 'Let Agent Spaghetti choose'), h('option', { key: PLANNER, value: PLANNER }, 'Your planner: splits it into steps'))),
       t?.models.length ? h('label', null, t.kind === 'model' ? 'Model' : 'Agent', h('select', { name: 'model', key: t.id }, ...t.models.map(m => h('option', { key: m, value: m }, m)))) : null,
       h('label', null, 'Kind', h('select', { name: 'kind', defaultValue: '' }, h('option', { value: '' }, 'Agent Spaghetti decides'), ...HANDOFF_KINDS.map(k => h('option', { key: k, value: k }, k)))),
       h('label', null, 'Difficulty', h('select', { name: 'difficulty', defaultValue: '' }, h('option', { value: '' }, 'Agent Spaghetti decides'), ...DIFFICULTIES.map(k => h('option', { key: k, value: k }, k)))),
       h('label', null, 'Why', h('input', { name: 'reason', placeholder: 'one line, kept in the record' })),
-      t?.kind === 'agent' ? h('label', null, 'Folder', h('input', { name: 'cwd', placeholder: 'project folder, for agents that edit files' })) : null,
+      t?.kind !== 'model' ? h('label', null, 'Folder', h('input', { name: 'cwd', placeholder: 'project folder, for agents that edit files' })) : null,
       h('label', null, 'Then hand the result to', h('select', { 'aria-label': 'Add a next step', value: '', onChange: (e: { target: { value: string } }) => { if (e.target.value) p.onThen([...p.then, e.target.value]); } },
         h('option', { value: '' }, p.then.length ? 'add another step…' : 'nobody (one step)'), ...steps.map(s => h('option', { key: s.value, value: s.value }, s.label)))),
       h('label', null, 'When done', h('select', { name: 'returnTo', defaultValue: 'caller' }, h('option', { value: 'caller' }, 'tell me'), h('option', { value: 'none' }, 'just record it')))),

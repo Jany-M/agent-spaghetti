@@ -139,6 +139,10 @@ export type Difficulty = (typeof DIFFICULTIES)[number];
 export interface Classification { kind: TaskKind; difficulty: Difficulty; by: 'caller' | 'rules' | 'user'; confidence: number }   // user: corrected in Runs (`label`)
 /** The target that means "let Agent Spaghetti choose" (core/dispatcher.ts). */
 export const AUTO = 'auto';
+/** The target that means "the tool set as planner (setting `planner`) splits this task and hands the steps out". */
+export const PLANNER = 'planner';
+/** Not a tool: Agent Spaghetti picks who does it. */
+export const isPseudo = (target: string) => target === AUTO || target === PLANNER;
 /** One hand-off (ADR 0010 envelope). `then` = the next hops (`target[:model]`), each getting the previous result as `context`;
  *  the last result goes back to the caller (`returnTo`, default 'caller'), into `returnSession` when the caller knows its session. */
 export interface RunRequest {
@@ -151,6 +155,7 @@ export interface RunRequest {
   chainId?: number;                                         // set by the runner for hops after the first
   classification?: Classification;                          // set by the runner on the first hop; the chain's later hops keep it
   chosen?: boolean;                                         // Agent Spaghetti chose the target (routing): a failure may escalate to the next one
+  split?: boolean;                                          // the target is the planner: it hands the steps out through `delegate` (sdk splitTask)
 }
 export type RunEvent =
   | { type: 'text'; text: string } | { type: 'tool'; name: string; summary: string }
@@ -172,6 +177,7 @@ export type Delivery = 'inline' | 'resumed' | 'injected' | 'unread' | 'read';
 export interface Target { id: string; name: string; kind: 'model' | 'agent'; cost: Cost; envId: string; models: string[]; engine: 'openai' | 'acp' | 'module' | 'chat'; resumable: boolean;
   costs?: Record<string, Cost>;   // agents (in models) whose cost is not the tool's
   web?: true;            // it can look things up online (manifest `abilities`)
+  connected?: true;      // it has the agent-spaghetti tools, so it can hand steps on (what a planner needs)
   fallbacks?: string[];  // Detection.fallbacks
   accounts?: Record<string, string>;   // Detection.accounts, and its agents' (by name)
   loads?: string }       // Detection.loads
@@ -201,8 +207,8 @@ export interface IntegrationModule {
   settings?: Record<string, SettingDef>;
 }
 export interface SettingDef { default: string | number | boolean | string[]; help: string; choices?: SettingChoices }
-/** Where a setting's values come from, so the GUI offers a pick list: found tools, connectable clients, loaded models, task kinds; `extra` first. */
-export interface SettingChoices { from: 'tools' | 'clients' | 'models' | 'kinds'; extra?: readonly string[] }
+/** Where a setting's values come from, so the GUI offers a pick list: found tools, connectable clients, loaded models, agents that can plan, task kinds; `extra` first. */
+export interface SettingChoices { from: 'tools' | 'clients' | 'models' | 'planners' | 'kinds'; extra?: readonly string[] }
 /** A loaded model of a local OpenAI-compatible server, as an agent's config needs it. */
 export interface LocalModel { integration: string; base: string; model: string; contextLength?: number }
 export interface SetupOpts {

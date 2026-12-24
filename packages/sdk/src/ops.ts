@@ -32,18 +32,19 @@ export const OPS = {
   report:       { method: 'GET',  path: '/v1/report', gui: 'settings',       usage: 'report [--out <file>]',    summary: 'Machine configuration report (Markdown)' },
   consent:      { method: 'POST', path: '/v1/consent', gui: 'home',      usage: 'answer <id> allow|deny [once|job|always]', summary: 'Answer a question waiting for you (ids: status)' },
   shutdown:     { method: 'POST', path: '/v1/shutdown', gui: 'tray-menu',     usage: 'shutdown',                 summary: 'Stop the daemon' },
-  delegate:     { method: 'POST', path: '/v1/delegate', gui: 'runs',     usage: 'delegate <target> <task> [options]', summary: 'Hand a task to a local model or agent (--kind, --difficulty, --reason, --model, --then <target[:model]>,…, --cwd <folder>, --files <a,b>)',
+  delegate:     { method: 'POST', path: '/v1/delegate', gui: 'runs',     usage: 'delegate <target> <task> [options]', summary: 'Hand a task to a local model or agent (--kind, --difficulty, --reason, --model, --then <target[:model]>,…, --cwd <folder>, --files <a,b>, --from <run,run>)',
     mcp: { name: 'delegate', description: 'Hand a task to a local model or another agent on this machine (see `targets`). Free local models run at once; '
       + 'targets that may cost money ask the user first. `then` hands the result on to further targets in order; the last result comes back to you. '
       + 'Pass the files the user attached or means as `files`. Returns the result, or a run id to check with `run_status` if it takes long.',
       input: { type: 'object', additionalProperties: false, required: ['task'], properties: {
-        target: { type: 'string', description: 'Target id from `targets`, or `auto`; omit to let the user pick (or auto)' }, task: { type: 'string', description: 'The full task, self-contained' },
+        target: { type: 'string', description: 'Target id from `targets`, or `auto`; omit to let the user pick (or auto). `planner` only when the user asks for it: their strong tool splits the task into steps' }, task: { type: 'string', description: 'The full task, self-contained' },
         files: { type: 'array', items: { type: 'string' }, description: 'Files the user attached, referenced or named: absolute paths (relative ones only with cwd)' },
         kind: { type: 'string', enum: HANDOFF_KINDS, description: 'What sort of work it is: set it when you can tell, it picks the right tool (omit: Agent Spaghetti guesses from the task)' },
         difficulty: { type: 'string', enum: DIFFICULTIES, description: 'How demanding it is (omit: Agent Spaghetti decides)' }, reason: { type: 'string', description: 'One line: why this is handed off' },
         model: { type: 'string', description: 'A loaded model of a model target, or an agent of an agent target (see `targets`; default: the first model / the default agent)' },
         cwd: { type: 'string', description: 'The project folder: your open workspace (pass it; not every tool sends it)' },
         context: { type: 'string', description: 'Findings or instructions the target needs besides the task' },
+        from: { type: 'array', items: { type: 'integer' }, description: 'Run ids of earlier hand-offs whose results the target needs: they go along, so you need not copy them' },
         then: { type: 'array', items: { type: 'string' }, description: 'Next targets (`target`, `target:model` or `auto`), each getting the previous result' },
         returnTo: { type: 'string', enum: ['caller', 'none'], description: 'caller (default): the last result comes back to you; none: nothing comes back' },
         returnSession: { type: 'string', description: 'Your own session id, so a late result can be resumed into it' } } } } },
@@ -92,7 +93,7 @@ export interface OpIO {
   report: { in: {}; out: { markdown: string } };
   consent: { in: { id: string; allow: boolean; scope?: ConsentScope }; out: { ok: true } };
   shutdown: { in: {}; out: { stopping: true } };
-  delegate: { in: RunRequest & { source?: string; waitMs?: number }; out: RunView };
+  delegate: { in: RunRequest & { source?: string; waitMs?: number; from?: number[] }; out: RunView };
   targets: { in: {}; out: Target[] };
   gateway: { in: {}; out: GatewayStatus };
   gatewayClient: { in: { integration: string; model?: string; key?: 'create' | 'revoke'; test?: boolean }; out: { model: string; key?: string; setup?: string; test?: { ok: boolean; lines: string[] } } };

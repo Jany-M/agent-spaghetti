@@ -1,5 +1,7 @@
 // Claude Code CLI module: runs a delegated task headless (`claude -p`, stream-json), checked 2026-10-16 against
 // https://code.claude.com/docs/en/headless . The task goes through stdin (never the command line).
+// As the planner (`split`) it may call our MCP tools, which `dontAsk` would refuse (`--allowedTools mcp__<server>`,
+// https://code.claude.com/docs/en/headless and /permissions, checked 2026-12-24).
 // Least privilege: read-only (dontAsk) unless the request names a working folder and the kind changes files.
 // Connecting is data (manifest speaks.mcpCli: `claude mcp add --scope user`, https://code.claude.com/docs/en/mcp).
 // Sessions: the init event carries `session_id`; `--resume <id>` continues it (results handed back, ADR 0010).
@@ -8,6 +10,7 @@ import { mayEdit, parseJsonLoose, programOf } from '@agent-spaghetti/sdk';
 
 export function claudeArgs(req: RunRequest): string[] {
   return ['-p', '--output-format', 'stream-json', '--verbose', '--permission-mode', mayEdit(req) ? 'acceptEdits' : 'dontAsk', '--permission-prompts', 'none',
+    ...(req.split ? ['--allowedTools', 'mcp__agent-spaghetti'] : []),
     ...(req.model ? ['--model', req.model] : []), ...(req.session ? ['--resume', req.session] : [])];
 }
 /** stream-json lines → run events (main conversation only; subagent messages carry a parent_tool_use_id). */

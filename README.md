@@ -97,10 +97,27 @@ Status keeps itself current: running tools and model servers are re-checked ever
 - **One local model server at a time:** LM Studio, then llama.cpp, then Ollama; the first one with a model loaded. A server with no model loaded is skipped and the task goes to the next free tool. For LM Studio and Ollama it also asks you (a notification, and a card in the tray) whether to load the model that server ran last, since that uses GPU memory; it loads it only on your yes and asks again about the same server no sooner than 10 minutes later. (Hermes can start its own model when a task needs it.)
 - A tool that would load its own local model isn't picked while another local model is loaded (name it to do that).
 - A busy free agent is passed over for the next one in line, even when you named it (paid ones take several at once).
-- If the chosen target fails or answers nothing, the next one tries, once per chain (paid ones ask first).
+- If the chosen target fails or answers nothing, the next one tries, once per chain (paid ones ask first). If you say no to a paid one, a free one does it.
+- With a folder open, a short request with nothing attached is about that folder, so a tool that can open files gets it before a bare model.
 - **Usage limits.** When a tool stops at a limit (a free tier's daily quota, a plan's window), the task goes on: to the same tool's other free option if it has one, else to the next free tool, even when you named the tool (a paid one never takes over from a free one you named), and the answer says who did it. The limit is kept until it resets, so nothing is tried on it before that. It counts for the account, not the tool: Cline, Kilo and a Hermes profile on the same OpenRouter free quota (50 requests a day, 1,000 once you have bought $10 of credits, reset at 00:00 UTC) stop together. **Tools** shows it, with **Try again now**.
 
 **Saving paid usage by itself:** connected tools hand some kinds of task to a free tool without being asked (default: summarize, research, docs, tests, review). They keep small tasks, planning and decisions. Restart a tool after changing the list.
+
+## Hard jobs: a planner
+
+Set `planner` (Settings) to a strong connected tool, and hard tasks are split: the planner makes the steps, hands each one to the tool that fits (free ones first), checks the results and gives you one answer, in the tool where you asked.
+
+```
+VS Code → Agent Spaghetti → planner (e.g. Claude Code)
+                              ├→ step 1 → Kilo (free)
+                              ├→ step 2 → OpenCode (free)
+                              └→ checks and joins → back to VS Code
+```
+
+- Start a message with `planner` to use it (`planner rebuild the checkout page`), or pick it as the target. Tasks Agent Spaghetti rates heavy go to it by themselves; its rules miss many of them, so name it when you know a job is big.
+- A paid planner asks first. If you say no to one Agent Spaghetti picked, a free tool does the task instead.
+- It gets results by run number, so long ones don't pass through its context twice (`from` in `delegate`). Stopping the planner stops its steps.
+- **What is strong enough:** a frontier model (Claude, OpenAI, Kimi, Qwen, Mistral), or a local model of about 27B or more that is good at using tools, with at least 64k of context. A 12B model is fine for steps, not for planning. Which model a tool plans with: `<tool>:<model>`, or `delegate.models` (`claude-cli:heavy=opus`).
 
 ## Settings
 
@@ -115,6 +132,7 @@ Settings, and Tools / Routing in the tray, change everything below. In a termina
 | `routing.tiers` | from model size | `<tool>[:model]=light\|medium\|heavy`: the hardest task it takes |
 | `routing.learn`, `.stretch`, `.escalate` | on | learn from past runs and grades; let a smaller free target try first; try the next target on failure |
 | `routing.offload` (Routing) | summarize, research, docs, tests, review | kinds tools hand off on their own (none = only when you ask) |
+| `planner` | off | the tool that splits hard tasks (above) |
 | `dispatcher.model`, `dispatcher.stuckMin` | off, 10 | a model that picks among the ranked targets and moves a stuck hand-off once |
 | `delegate.maxHops`, `.deadlineSec` | 8, 1800 | longest chain; longest single run |
 | `consent.timeoutSec` | 120 | how long a question waits before it is denied |
@@ -133,7 +151,8 @@ Tools that accept a custom OpenAI-compatible endpoint (VS Code chat, OpenCode, K
 
 - On by default at `http://127.0.0.1:4141/v1`, this machine only (`gateway.port`; `0` turns it off).
 - **VS Code** is set up by itself when you connect it: an **Agent Spaghetti** model appears in its chat list and the **agent-spaghetti** agent uses it, so hand-offs need no Copilot credits. **Test gateway** in Tools → VS Code sends one short request. Load the local model with a context of at least 32768 tokens, or let Agent Spaghetti do it: when a request needs more room than the loaded model has (or no model is loaded), it asks to load it again with a big enough context (LM Studio, Ollama), then you try again.
-- **Name a tool in the chat** and no model decides: `cline What does this file say?` goes straight to Cline (files you attached are passed on, and VS Code's working folder is its working folder), `cline summarise it then hermes:reviewer check it` chains them (each next one gets the previous result and its own instruction), and the answer comes back as the model's reply. If the tool is at its limit, the next free one answers and says so; any other failure comes back as its reply (an error would make the chat send the same request again). A message that doesn't start with a tool's name is routed as before.
+- **Name a tool in the chat** and no model decides: `cline What does this file say?` goes straight to Cline (files you attached are passed on, and VS Code's working folder is its working folder), `cline summarise it then hermes:reviewer check it` chains them (each next one gets the previous result and its own instruction), and the answer comes back as the model's reply. If the tool is at its limit, the next free one answers and says so; any other failure comes back as its reply (an error would make the chat send the same request again).
+- **Or name none:** your message goes to the tool that fits (see `auto` above). Work in the open folder, attached files and web research go to a free tool; short talk stays with the loaded local model, if there is one. The conversation so far goes along, and each step handed out shows in the chat while it runs.
 - **Other tools:** Tools → the tool → **Use the gateway** gives a key (shown once) and the exact steps.
 - Tools → the tool → **Model**: `auto` or a specific one (`gateway.routes`).
 
@@ -164,7 +183,7 @@ A paid model asks first, like hand-offs. Every request is in **Runs**.
 | Naming a tool (`cline …`): it gets your open folder and attached files, and its answer comes back in the chat | works |
 | Chains (`kilo … then cline …`) and paid tools from the VS Code chat | built, not tested live yet |
 | A named tool at its usage limit: the next free one answers | built, not tested live yet |
-| A message that names no tool | goes to your loaded local model only; not handed to other tools yet |
+| A message that names no tool; a planner and its steps | built, not tested live yet |
 
 **Also to do:** Claude Desktop tests; a Metrics view (tokens saved on free tools, paid calls and their cost).
 

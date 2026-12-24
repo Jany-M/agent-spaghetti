@@ -47,7 +47,7 @@ test('MCP delegate: progress while waiting for approval, result text, still-runn
   const f = fakeClient([run('running'), run('running'), run('done', 'the answer')], true);
   const h = mcpHandler(f.client, { source: 'cursor', parentRunId: 3, pollMs: 1 }, m => sent.push(m));
   const r: any = await h({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'delegate', arguments: { target: 'claude-cli', task: 't', kind: 'review' }, _meta: { ...meta, progressToken: 'p' } } });
-  assert.deepEqual(r.result.content, [{ type: 'text', text: 'the answer' }]);
+  assert.deepEqual(r.result.content, [{ type: 'text', text: 'the answer' }, { type: 'text', text: '(run 7)' }]);
   assert.deepEqual(f.calls.find(c => c[0] === 'delegate'), ['delegate', { target: 'claude-cli', task: 't', kind: 'review', source: 'cursor', parentRunId: 3, waitMs: 0 }]);
   assert.equal(sent[0].params.message, 'waiting for approval (here or in Agent Spaghetti)');
   assert.ok(!f.calls.some(c => c[0] === 'consent'), 'no elicitation declared: the tray alone asks');
@@ -56,14 +56,14 @@ test('MCP delegate: progress while waiting for approval, result text, still-runn
   assert.match(s.result.content[0].text, /still running .*Call run_status with id 7: it waits for the result/);
   const later = fakeClient([run('running'), run('running'), run('done', 'the answer')]), waits = mcpHandler(later.client, { source: 'cursor', pollMs: 1 }, () => {});
   const got: any = await waits({ jsonrpc: '2.0', id: 9, method: 'tools/call', params: { name: 'run_status', arguments: { id: 7 }, _meta: meta } });
-  assert.deepEqual(got.result.content, [{ type: 'text', text: 'the answer' }], 'run_status waits for a slow run like delegate does');
+  assert.deepEqual(got.result.content, [{ type: 'text', text: 'the answer' }, { type: 'text', text: '(run 7)' }], 'run_status waits for a slow run like delegate does');
   const denied: any = await mcpHandler(fakeClient([{ ...run('denied'), run: { ...run('denied').run, error: 'denied by the user' } }]).client, { source: 'cursor' }, () => {})(
     { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'delegate', arguments: { target: 'x', task: 't' }, _meta: meta } });
   assert.deepEqual([denied.result.isError, denied.result.content[0].text], [true, 'Run 7 on claude-cli denied: denied by the user.']);
   const invalid: any = await h({ jsonrpc: '2.0', id: 2, method: 'tools/call', params: { name: 'delegate', arguments: { target: 'x' }, _meta: meta } });
   assert.match(invalid.result.content[0].text, /invalid arguments: \/task: required/);
   const st: any = await h({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'run_status', arguments: { id: 7 }, _meta: meta } });
-  assert.deepEqual(st.result.content, [{ type: 'text', text: 'the answer' }]);
+  assert.deepEqual(st.result.content, [{ type: 'text', text: 'the answer' }, { type: 'text', text: '(run 7)' }]);
   const gone: any = await h({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'run_status', arguments: { id: 1 }, _meta: meta } });
   assert.deepEqual([gone.result.isError, gone.result.content[0].text], [true, 'no run 1']);
   assert.ok(f.calls.filter(c => c[0] === 'runs' && c[1].id).every(c => c[1].watch && c[1].source === 'cursor'), 'polling marks the caller as waiting (result inline)');
