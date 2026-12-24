@@ -3,7 +3,8 @@ import type { AgentInfo, BackendInfo, Cost, Delivery, Install, Level, Role, RunR
 import { AUTO } from './types.ts';
 import type { LiveState } from './state.ts';
 import type { Saved } from './routing.ts';
-import { agentOn } from './routing.ts';
+import { agentOn, pickModel } from './routing.ts';
+import { limitText, untilText, type Limits } from './limits.ts';
 import type { ConsentRequest, DeclaredAction, Grant } from './permissions.ts';
 
 const portOf = (url?: string) => { try { return url ? new URL(url).port : ''; } catch { return ''; } };
@@ -148,6 +149,7 @@ export function storyParts(e: StoredEvent): Part[] | null {
       : d.what === 'escalated' ? [...R, { tool: String(d.from) }, ' ', a('fail', 'failed'), ', ', AS, ' ', a('decide', 'escalates to'), ' ', { tool: String(d.to) }, ` (${d.why})`]
       : d.what === 'handed-over' ? [...R, a('fail', 'no progress'), ' on ', { tool: String(d.from) }, ', ', a('decide', 'handed to'), ' ', { tool: String(d.to) }]
       : d.what === 'stuck' ? [...R, a('fail', 'no progress'), ' on ', { tool: String(d.target) }] : null;
+    case 'target.limited': return [{ tool: String(d.target) }, ' ', a('fail', 'reached a usage limit'), `: not used until ${untilText(Number(d.until))} (${d.why})`];
     case 'client.connected': return [{ tool: e.source }, ' ', a('note', d.on ? 'connected to' : 'disconnected from'), ' ', AS];
     case 'tool.changed': return [{ tool: String(d.integration) }, ' ', a('note', d.running ? 'is running' : 'stopped'), d.endpoint ? ` (${d.endpoint})` : ''];
     case 'backend.changed': return [{ tool: String(d.integration) }, ' ', a('note', d.up ? 'serves models' : 'stopped serving models'), d.endpoint ? ` (${d.endpoint})` : ''];
@@ -200,6 +202,7 @@ export interface ToolRow {
   asks: number;                                             // questions about this tool waiting for the user
   setup?: true;                                             // has tool-side setup (Set up / Check)
   receives?: Target['engine'];                              // can take tasks now, through this engine
+  limit?: string;                                           // at its usage limit: until when, in the provider's words (sdk/limits.ts); Try again lifts it
   cost?: { is: Cost; set: boolean };                        // found tools that can do work: what it costs, and whether you set it (tools.cost)
   agents?: Array<{ id: string; name: string; model?: string; cost?: Cost; on: boolean; off?: string }>;   // its own agents (e.g. profiles): used or not (agents.use), why off by default
   gateway?: { model: string; key: boolean; auto: boolean; ready: boolean };   // takes a custom model endpoint: its model through the gateway, whether it
@@ -226,6 +229,7 @@ export interface ToolInput {
   gateway?: { on: boolean; routes: string[]; keyed: string[] };
   costs?: string[];                                         // the setting tools.cost
   use?: string[];                                           // the setting agents.use
+  limits?: Limits;                                          // usage limits in force
 }
 /** The one row model behind the Tools panel and the CLI (ADR 0009). */
 export function toolRows(x: ToolInput): ToolRow[] {
@@ -234,6 +238,7 @@ export function toolRows(x: ToolInput): ToolRow[] {
     const live = Object.values(x.live.tools).filter(t => t.integration === i.id);
     const client = dets.filter(d => d.connected !== undefined), target = x.targets.find(t => t.id === i.id);
     const agents = [...new Map((x.snapshot?.agents ?? []).filter(a => a.integration === i.id).map(a => [a.id, a])).values()];   // one per id across environments
+    const limit = target && pickModel(target, { limits: x.limits }).limit;   // none of its free options is left
     const parts = toolParts(dets.flatMap(d => d.installs)), has = (k: ToolPart['kind']) => parts.some(p => p.kind === k);
     const uses = target ? (target.engine === 'chat' ? 'app' : target.engine === 'openai' ? undefined : 'cli')   // a model server is neither: its server answers
       : i.roles.includes('backend') ? undefined : has('app') ? 'app' : has('cli') ? 'cli' : undefined;
@@ -248,7 +253,7 @@ export function toolRows(x: ToolInput): ToolRow[] {
       ...(client.length ? { connection: client.some(d => d.connected) ? 'connected' as const : 'not connected' as const,
         preference: x.prefs.auto.includes(i.id) ? 'always' as const : x.prefs.never.includes(i.id) ? 'never' as const : 'ask' as const } : {}),
       asks: x.consents.filter(c => c.subject === i.id).length, ...(i.setup ? { setup: true as const } : {}),
-      ...(target ? { receives: target.engine } : {}),
+      ...(target ? { receives: target.engine } : {}), ...(limit ? { limit: limitText(limit) } : {}),
       ...(agents.length ? { agents: agents.map(a => ({ id: a.id, name: a.name, ...(a.model ? { model: a.model } : {}), ...(a.cost ? { cost: a.cost } : {}), on: agentOn(a, x.use), ...(a.off ? { off: a.off } : {}) })) } : {}),
       ...(dets.length && (i.roles.includes('agent') || i.roles.includes('backend')) ? { cost: { is: dets[0].cost, set: !!x.costs?.some(c => c.startsWith(`${i.id}=`)) } } : {}),
       ...(i.gatewayClient ? { gateway: { model: x.gateway?.routes.find(r => r.startsWith(`${i.id}=`))?.slice(i.id.length + 1) ?? AUTO, key: !!x.gateway?.keyed.includes(i.id),
@@ -261,6 +266,6 @@ export function renderToolRows(rows: ToolRow[]): string {
   return TOOL_GROUPS.map(g => {
     const r = rows.filter(x => x.group === g.id).sort((a, b) => Number(a.state === 'not found') - Number(b.state === 'not found'));
     return r.length ? [`${g.label}:`, renderTable([['Id', 'Name', 'State', 'Connection', 'Programs', 'Envs', 'Why'],
-      ...r.map(x => [x.id, x.name, x.state, x.connection ? `${x.connection}${x.preference !== 'ask' ? ` (${x.preference})` : ''}` : '-', programsText(x), x.envs.join(',') || '-', x.why])])].join('\n') : '';
+      ...r.map(x => [x.id, x.name, x.limit ? `${x.state}, ${x.limit}` : x.state, x.connection ? `${x.connection}${x.preference !== 'ask' ? ` (${x.preference})` : ''}` : '-', programsText(x), x.envs.join(',') || '-', x.why])])].join('\n') : '';
   }).filter(Boolean).join('\n\n');
 }

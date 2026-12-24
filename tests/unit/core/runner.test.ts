@@ -93,7 +93,7 @@ test('runner: one agent of a free tool on a paid provider asks first, like a pai
   assert.equal((await s.runner.start('cursor', { target: 'paid-agent', task: 'y' }).done).outcome, 'done', 'the tool itself: free, no question');
 });
 test('runner: a tool with no model set in its config is given its free default; a named or owner-set model wins', async () => {
-  const s = setup({ ...snap, detections: [{ ...det('paid-agent', 'free'), fallback: 'v/free' }] });
+  const s = setup({ ...snap, detections: [{ ...det('paid-agent', 'free'), fallbacks: ['v/free'] }] });
   const model = (req: object) => s.runner.start('cursor', { target: 'paid-agent', task: 'y', ...req }).done.then(r => r.model);
   assert.equal(await model({}), 'v/free');
   assert.equal(await model({ model: 'mine' }), 'mine');

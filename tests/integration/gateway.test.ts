@@ -170,11 +170,11 @@ test('connect op: a tool that takes the gateway by itself gets a new key with th
 test('a chat message that names a tool goes to that tool (and `then` hops), and its answer is the model\'s reply; setting debug records what came in', async () => {
   const store = new Store(':memory:'), settings = new Settings(store), bus = new Bus(store);
   bus.debug = () => settings.get('debug');
-  const started: Array<Record<string, unknown>> = [];
+  const started: Array<Record<string, unknown>> = [], notes: string[] = [];
   const tool = { id: 'alpha', name: 'Alpha Agent', kind: 'agent', cost: 'free', envId: 'w', models: [], engine: 'acp', resumable: false } as Target;
-  const runner = { targets: () => [tool], begin: async (who: string, req: Record<string, unknown>) => { started.push({ who, ...req }); return { id: 7, done: Promise.resolve(req.task === 'break' ? { id: 7, target: 'alpha', outcome: 'error', error: 'alpha.cmd exited with 1: {"type":"error","message":"hook failed"}\n{"type":"error","message":"Rate limit exceeded: today"}' }
+  const runner = { targets: () => [tool], begin: async (who: string, req: Record<string, unknown>) => { started.push({ who, ...req }); if (req.task === 'nobody') throw new Error('Alpha is at its limit; no other free tool can take it'); return { id: 7, done: Promise.resolve(req.task === 'break' ? { id: 7, target: 'alpha', outcome: 'error', error: 'alpha.cmd exited with 1: {"type":"error","message":"hook failed"}\n{"type":"error","message":"Rate limit exceeded: today"}' }
     : { id: 7, target: 'alpha', outcome: 'done', inputTokens: 3, outputTokens: 4 }) }; },
-    result: () => 'It says hello.', cancel: () => true } as unknown as Runner;
+    result: () => 'It says hello.', notesOf: () => notes, cancel: () => true } as unknown as Runner;
   const gateway = new Gateway({ settings, store, bus, runner, integrations: () => [{ source: 'builtin', manifest: { id: 'vscode', speaks: { openaiClient: { setup: '', cwd: 'Current working directory: (.+)' } } } } as unknown as Integration] });
   const probe = createServer(); await new Promise<void>(r => probe.listen(0, '127.0.0.1', () => r()));
   const port = (probe.address() as { port: number }).port; await new Promise<void>(r => probe.close(() => r()));
@@ -189,6 +189,10 @@ test('a chat message that names a tool goes to that tool (and `then` hops), and 
     const bad = await call({ model: 'auto', messages: msg('alpha break') });
     assert.equal(bad.status, 200, 'a failure is a reply, not an HTTP error the tool would send again');
     assert.equal((await bad.json()).choices[0].message.content, 'alpha did not answer: hook failed; Rate limit exceeded: today');
+    assert.equal((await (await call({ model: 'auto', messages: msg('alpha nobody') })).json()).choices[0].message.content, 'alpha did not answer: Alpha is at its limit; no other free tool can take it', 'one that cannot start is a reply too');
+    notes.push('Alpha is at its limit: Beta did this instead');
+    assert.equal((await (await call({ model: 'auto', messages: msg('alpha hi') })).json()).choices[0].message.content, '*Alpha is at its limit: Beta did this instead.*\n\nIt says hello.');
+    notes.pop();
     const s = await (await call({ model: 'auto', stream: true, messages: msg('alpha hi') })).text();
     assert.ok(s.includes('"content":"It says hello."') && s.includes('"finish_reason":"stop"') && s.trim().endsWith('[DONE]'));
     assert.equal(store.eventsSince(0).filter(e => e.type === 'debug.capture').length, 0, 'off: nothing is recorded');

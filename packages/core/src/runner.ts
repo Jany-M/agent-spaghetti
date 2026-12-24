@@ -4,8 +4,8 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import type { AgentInfo, ConsentScope, Delivery, Environment, Integration, RunEvent, RunOutcome, RunRequest, RunRow, Snapshot, Target } from '@agent-spaghetti/sdk';
-import { AUTO, agentOn, classifyRequest, fallbackAgent, envPath, ownModel, parseHop, programOf, runDecision, withGrants } from '@agent-spaghetti/sdk';
+import type { AgentInfo, ConsentScope, Delivery, Detection, Environment, Integration, Limit, RunEvent, RunOutcome, RunRequest, RunRow, Snapshot, Target } from '@agent-spaghetti/sdk';
+import { AUTO, accountName, agentOn, classifyRequest, envPath, freeModel, limitFor, limitKeys, limitOf, limitText, parseHop, pickModel, programOf, runDecision, withGrants } from '@agent-spaghetti/sdk';
 import type { Bus } from './bus.ts';
 import type { Consent } from './consent.ts';
 import type { Ledger } from './ledger.ts';
@@ -18,7 +18,7 @@ export interface RunnerDeps {
   bus: Bus; consent: Consent; ledger: Ledger; settings: Settings; resultsDir: string;
   host(): Environment | null; snapshot(): Snapshot | null; integrations(): Integration[];
   /** A target for a hop that names `auto` or an unavailable one, never one in `without` (core/dispatcher.ts); without it such hops are refused. */
-  route?(source: string, req: RunRequest, without?: string[]): Promise<RunRequest>;
+  route?(source: string, req: RunRequest, without?: string[], free?: boolean): Promise<RunRequest>;
   /** An agent's run in the environment where it was found (core/dispatch.ts runOnEnv). */
   runOn(envId: string, id: string, req: RunRequest, o: { signal: AbortSignal; runId: number }): AsyncIterable<RunEvent>;
 }
@@ -26,7 +26,7 @@ export interface RunnerDeps {
 export const contextFor = (need = 0) => Math.min(131072, Math.max(need ? 8192 : 16384, 2 ** Math.ceil(Math.log2(Math.max(1, need * 1.5)))));
 /** The user is not asked again about the same server within this time (every gateway request would ask). */
 const OFFER_AGAIN_MS = 10 * 60_000;
-export interface StartOpts { preapproved?: boolean; engine?(signal: AbortSignal): AsyncIterable<RunEvent>; asked?: string }   // asked: the request as shown and kept (gateway: the user's last message)
+export interface StartOpts { preapproved?: boolean; engine?(signal: AbortSignal): AsyncIterable<RunEvent>; asked?: string; note?: string }   // asked: the request as shown and kept (gateway: the user's last message); note: another target than the named one does it, and why (notesOf)
 /** What the runner keeps about a hand-off chain while it runs: who asked and where the result goes. */
 export interface Chain { id: number; source: string; returnTo: 'caller' | 'none'; returnSession?: string; parentRunId?: number; watchedAt?: number }
 /** What `delegate` can use right now on this machine (from the last scan). Models: servers the host reaches. Agents: tools that speak
@@ -41,12 +41,12 @@ export function targets(d: Pick<RunnerDeps, 'host' | 'snapshot' | 'integrations'
     const i = byId.get(det.integration);
     if (!i || det.unready || out.some(t => t.id === det.integration)) continue;
     const models = snap.backends.filter(b => b.integration === det.integration && b.reachableFrom.includes(hostId)).map(b => b.model);
-    const extra = { ...(i.manifest.abilities?.includes('web') ? { web: true as const } : {}), ...(det.loads ? { loads: det.loads } : {}), ...(det.fallback ? { fallback: det.fallback } : {}) };
+    const extra = { ...(i.manifest.abilities?.includes('web') ? { web: true as const } : {}), ...(det.loads ? { loads: det.loads } : {}), ...(det.fallbacks ? { fallbacks: det.fallbacks } : {}) };
     const sp = i.manifest.speaks, engine = sp?.acp ? 'acp' : i.module?.run ? 'module' : sp?.chat ? 'chat' : null;   // a tool's best engine (ADR 0010 §2)
     if (sp?.openai && models.length) out.push({ id: det.integration, name: det.name, kind: 'model', cost: det.cost, envId: hostId, models, engine: 'openai', resumable: false });
     else if (engine && running.has(det.envId) && programOf(det, (sp?.acp ?? (engine === 'chat' ? sp?.chat : undefined))?.command[0] ?? i.manifest.detect?.bin?.[0]))
       out.push({ id: det.integration, name: det.name, kind: 'agent', cost: det.cost, envId: det.envId, engine, resumable: engine === 'acp' || (engine === 'module' && !!i.module?.resumes), ...extra,
-        ...agentsOf(det.integration, snap.agents.filter(a => a.integration === det.integration && a.envId === det.envId && agentOn(a, d.settings?.get('agents.use')))) });
+        ...agentsOf(det, snap.agents.filter(a => a.integration === det.integration && a.envId === det.envId && agentOn(a, d.settings?.get('agents.use')))) });
   }
   // one local model server at a time (two loaded models ran the owner's machine out of memory): the first by its manifest's
   // `models.order` among the free ones with a model loaded; a paid (remote) model server is not held back
@@ -54,10 +54,11 @@ export function targets(d: Pick<RunnerDeps, 'host' | 'snapshot' | 'integrations'
   return out.filter(t => t.kind !== 'model' || t.cost !== 'free' || t === local[0]);
 }
 
-/** A tool's agents as its target lists them (the owner's agents.use already applied): names, and those that cost other than the tool. */
-const agentsOf = (tool: string, list: AgentInfo[]) => { const name = (a: AgentInfo) => a.id.slice(tool.length + 1);
+/** A tool's agents as its target lists them (the owner's agents.use already applied): names, those that cost other than the tool, whose quota they use. */
+const agentsOf = (det: Pick<Detection, 'integration' | 'accounts'>, list: AgentInfo[]) => { const name = (a: AgentInfo) => a.id.slice(det.integration.length + 1);
+  const accounts = { ...det.accounts, ...Object.fromEntries(list.filter(a => a.provider).map(a => [name(a), accountName(a.provider!, freeModel(a.model))])) };
   const costs = Object.fromEntries(list.filter(a => a.cost).map(a => [name(a), a.cost!]));
-  return { models: list.map(name), ...(Object.keys(costs).length ? { costs } : {}) }; };
+  return { models: list.map(name), ...(Object.keys(costs).length ? { costs } : {}), ...(Object.keys(accounts).length ? { accounts } : {}) }; };
 const SCOPES = (jobId?: string): ConsentScope[] => (jobId ? ['once', 'job', 'always'] : ['once', 'always']);
 /** The task with what travels with it: the previous step's result and the files meant. */
 const withContext = (req: RunRequest) => [req.task, req.context && `## Context from the previous step\n${req.context}`,
@@ -74,6 +75,8 @@ export class Runner {
   private running = new Map<number, { ac: AbortController; done: Promise<RunRow>; target: string; source: string; chainId: number; at: number }>();
   private retries = new Map<number, string>();                                               // stuck hop → the target that takes it over
   private escalated = new Set<number>();                                                     // chains that already escalated once
+  private notes = new Map<number, string[]>();                                               // chain → notesOf
+  private limited = new Map<number, string[]>();                                             // chain → the targets that stopped at a usage limit in it
   private chains = new Map<number, Chain & { done: Promise<RunRow>; resolve(r: RunRow): void }>();
   private reports = new Map<number, (r: { result: string; failed: boolean }) => void>();   // chat runs waiting for `report`
   constructor(d: RunnerDeps) { this.d = d; }
@@ -88,11 +91,7 @@ export class Runner {
     // JEV (finish-line plan, Part I): the caller's kind and difficulty when valid, else the default rules; a chain's later hops keep it.
     const c = classifyRequest(req);
     const kind = c.kind;
-    // the owner's model for this agent and task (delegate.models: by kind, then difficulty)
-    const own = t.kind === 'agent' && !req.model ? ownModel(this.d.settings.get('delegate.models'), t.id, kind, c.difficulty) : undefined;
-    if (own && (!t.models.length || t.models.includes(own))) req = { ...req, model: own };   // one of its agents that is off: its own default
-    else if (!req.model && t.loads) { const free = fallbackAgent(t); if (free) req = { ...req, model: free }; }   // its default would load a local model: one of its free agents
-    else if (!req.model && t.fallback) req = { ...req, model: t.fallback };                                       // no model set in the tool: its free default
+    if (!req.model) req = { ...req, model: this.pick(t, kind, c.difficulty).model };
     if (req.model && t.models.length && !t.models.includes(req.model))
       throw new Error(`${t.name} has no ${t.kind === 'model' ? 'loaded model' : 'agent'} ${req.model} (${t.kind === 'model' ? 'loaded' : 'agents'}: ${t.models.join(', ')})`);
     // An agent that delegates while it runs a delegated task works on that task (one such run: it is the parent).
@@ -108,6 +107,7 @@ export class Runner {
       const done = new Promise<RunRow>(r => { resolve = r; });
       this.chains.set(chainId, { id: chainId, source, returnTo: req.returnTo ?? 'caller', returnSession: req.returnSession, parentRunId: req.parentRunId, done, resolve });
     }
+    if (o.note) this.note(chainId, o.note);
     req = { ...req, chainId, jobId: req.jobId ?? `chain-${chainId}` };      // "Allow for this job" covers the whole chain
     const ac = new AbortController();
     this.emit('run.started', id, { source, target: t.id, kind, difficulty: c.difficulty, classifiedBy: c.by, confidence: c.confidence, reason: req.reason ?? null, parentRunId: req.parentRunId ?? null, chainId, next: req.then?.[0] ?? null });
@@ -124,12 +124,31 @@ export class Runner {
     done({ result, failed });
   }
   targets(): Target[] { return targets(this.d); }
+  /** Where another target than the one named did a chain's work: which, and why (its caller is told with the result). */
+  notesOf(chainId: number): string[] { return this.notes.get(chainId) ?? []; }
+  private note(chainId: number, text: string) { this.notes.set(chainId, [...this.notesOf(chainId), text]); }
+  /** The model a task that names none uses there now (sdk pickModel with the owner's settings and the limits in force). */
+  private pick(t: Target, kind?: string, difficulty?: string) { return pickModel(t, { models: this.d.settings.get('delegate.models'), limits: this.d.settings.limits(), kind, difficulty }); }
+  /** The request on the next target when the named one cannot take it now (busy, at its limit), and the note that says so. */
+  private async instead(source: string, req: RunRequest, t: Target, why: string, o: { without: string[]; free: boolean }): Promise<{ req: RunRequest; note: string }> {
+    const next = await this.d.route!(source, { ...req, target: AUTO, model: undefined, session: undefined }, o.without, o.free);
+    const note = `${t.name} is ${why}: ${this.targets().find(x => x.id === next.target)?.name ?? next.target} did this instead`;
+    return { req: { ...next, reason: note }, note };
+  }
   /** start(), after the dispatcher picked a target when the request names `auto` or one that is not available. */
   async begin(source: string, req: RunRequest, o: StartOpts = {}) {
     const named = this.targets().find(t => t.id === req.target);
     // a free agent busy with another task does one at a time: the next one in line takes this one, even when it was named
     const busy = named?.kind === 'agent' && named.cost !== 'metered' && [...this.running.values()].some(r => r.target === named.id);
-    if (busy && this.d.route) return this.start(source, await this.d.route(source, { ...req, target: AUTO }, [named.id]).catch(() => req), o);
+    const c = classifyRequest(req), limit: Limit | undefined = named && (req.model ? limitFor(this.d.settings.limits(), named, req.model) : this.pick(named, c.kind, c.difficulty).limit);
+    if (limit && this.d.route) {                            // at its usage limit: not tried again before it resets
+      const x = await this.instead(source, req, named!, limitText(limit), { without: [named!.id], free: named!.cost !== 'metered' }).catch(e => { throw new Error(`${named!.name} is ${limitText(limit)}; ${(e as Error).message}`); });
+      return this.start(source, x.req, { ...o, note: x.note });
+    }
+    if (busy && this.d.route) {
+      const x = await this.instead(source, req, named!, 'busy with another task', { without: [named!.id], free: false }).catch(() => null);
+      return x ? this.start(source, x.req, { ...o, note: x.note }) : this.start(source, req, o);
+    }
     if (!named) this.offerLoad(source, { need: Math.round(req.task.length / 4) });
     return this.start(source, named || !this.d.route ? req : await this.d.route(source, req), o);
   }
@@ -159,7 +178,8 @@ export class Runner {
   }
   /** What a finished run answered. */
   result(row: RunRow): string | undefined { return this.d.ledger.result(row); }
-  cancel(id: number, why = 'cancelled'): boolean { const r = this.running.get(id); r?.ac.abort(new Error(why)); return !!r; }
+  /** Stops a run, or the hop its chain is on now (`id`: the chain's, as its caller knows it). */
+  cancel(id: number, why = 'cancelled'): boolean { const r = this.running.get(id) ?? [...this.running.values()].find(x => x.chainId === id); r?.ac.abort(new Error(why)); return !!r; }
   /** Runs in progress and when each last showed progress (the dispatcher's watchdog). */
   active() { return [...this.running].map(([id, r]) => ({ id, target: r.target, source: r.source, chainId: r.chainId, at: r.at })); }
   /** A stuck hop goes to another target: cancelled here, started again there in the same chain. */
@@ -176,9 +196,23 @@ export class Runner {
       try { this.start(row.source, { ...req, target: over, model: undefined, session: undefined, chosen: true }); return; }
       catch (e) { this.d.ledger.update(row.id, { error: `${row.error}; not handed over: ${(e as Error).message}` }); }
     }
+    // A usage limit (sdk/limits.ts, noted by run()): the same tool's next free option, else the next target; a free tool the user named is
+    // followed by free ones only. Each limit is in force from now on, so nothing is tried twice; maxHops bounds it all the same.
+    // Not for a result going back into its caller's session, nor for the dispatcher's own question.
+    const t = this.targets().find(x => x.id === row.target), own = row.kind === 'report' || row.source === 'agent-spaghetti';
+    const limit = row.outcome === 'error' && t?.kind === 'agent' && !own ? limitOf(row.error ?? '') : null, stopped = [...(this.limited.get(req.chainId!) ?? []), row.target];
+    if (t && limit && this.d.route && stopped.length <= this.d.settings.get('delegate.maxHops')) {
+      this.limited.set(req.chainId!, stopped);
+      try {
+        const spare = !this.pick(t, req.kind, req.difficulty).limit && stopped.filter(x => x === t.id).length < 3;
+        if (spare) { this.start(row.source, { ...req, model: undefined, session: undefined }); return; }
+        const x = await this.instead(row.source, req, t, limitText(limit), { without: stopped, free: !req.chosen && t.cost !== 'metered' });
+        this.start(row.source, x.req, { note: x.note }); return;
+      } catch (e) { this.d.ledger.update(row.id, { error: `${row.error}; not handed on: ${(e as Error).message}` }); }
+    }
     // Escalation (routing.escalate): a target Agent Spaghetti chose failed or answered nothing → the next in the ranking, once per chain.
     const empty = row.outcome === 'done' && !this.d.ledger.result(row)?.trim();
-    if (req.chosen && (row.outcome === 'error' || empty) && this.d.route && this.d.settings.get('routing.escalate') && !this.escalated.has(req.chainId!)) {
+    if (!limit && req.chosen && (row.outcome === 'error' || empty) && this.d.route && this.d.settings.get('routing.escalate') && !this.escalated.has(req.chainId!)) {
       this.escalated.add(req.chainId!);
       try { this.start(row.source, await this.d.route(row.source, { ...req, target: AUTO, model: undefined, session: undefined }, [row.target])); return; }
       catch (e) { this.d.ledger.update(row.id, { error: `${row.error ?? 'no answer'}; not escalated: ${(e as Error).message}` }); }
@@ -191,7 +225,7 @@ export class Runner {
     }
     const c = this.chains.get(req.chainId!);
     if (!c) return;
-    this.chains.delete(c.id); this.escalated.delete(c.id);
+    this.chains.delete(c.id); this.escalated.delete(c.id); this.limited.delete(c.id);
     const last = this.d.ledger.get(row.id)!;
     c.resolve(last);
     if (c.returnTo === 'none') return;
@@ -253,11 +287,23 @@ export class Runner {
         else if (e.type === 'done') result = e.result || result;
         else error = e.message;
       }
-    } catch (err) { error = ((ac.signal.aborted ? ac.signal.reason : err) as Error).message; }   // cancel and deadline say why
+    } catch (err) {                                          // cancel and deadline say why; a program's exit comes after what it reported itself
+      const said = error, thrown = ((ac.signal.aborted ? ac.signal.reason : err) as Error).message;
+      error = said && !ac.signal.aborted && !thrown.includes(said) ? `${said}\n(${thrown})` : thrown;
+    }
     finally { clearTimeout(deadline); flushOutput(); }
     const file = this.writeResult(id, req, result, error);
+    if (error && !ac.signal.aborted && t.kind === 'agent') this.noteLimit(t, req.model, error);
     const outcome: RunOutcome = !error ? 'done' : error === 'cancelled' ? 'cancelled' : 'error';
     return finish(outcome, { model, error, inputTokens: usage?.inputTokens, outputTokens: usage?.outputTokens, costUsd: usage?.costUsd, ...file });
+  }
+  /** A failure that was a usage limit is kept until it resets: for the whole account (several tools can share one) when the period is a day or more. */
+  private noteLimit(t: Target, model: string | undefined, error: string) {
+    const l = limitOf(error);
+    if (!l) return;
+    const [account, own] = limitKeys(t, model), key = l.account ? account : own;
+    this.d.settings.setLimits({ ...this.d.settings.limits(), [key]: { until: l.until, why: l.why } });
+    this.d.bus.emit({ ts: Date.now(), type: 'target.limited', envId: 'hub', source: 'runner', data: { target: t.id, account: key, until: l.until, why: l.why } });
   }
   private engine(id: number, t: Target, req: RunRequest, signal: AbortSignal, onModel: (m: string) => void): AsyncIterable<RunEvent> {
     if (t.kind === 'model') {

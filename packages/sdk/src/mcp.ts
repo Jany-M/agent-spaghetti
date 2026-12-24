@@ -41,7 +41,7 @@ const text = (t: string, isError = false) => ({ content: [{ type: 'text', text: 
 export function describeRun(v: RunView): ReturnType<typeof text> {
   const r = v.run;
   if (r.outcome === 'running') return text(`Run ${v.id} on ${r.target} is still running (free and local tools can take minutes). Call run_status with id ${v.id}: it waits for the result, so call it again until the run ends rather than giving up or doing the task twice.`);
-  if (r.outcome === 'done') return text(v.result ?? '(no output)');
+  if (r.outcome === 'done') return text([...(v.notes ?? []).map(n => `(${n}.)`), v.result ?? '(no output)'].join('\n\n'));
   return text(`Run ${v.id} on ${r.target} ${r.outcome}${r.error ? `: ${r.error}` : ''}.${v.result ? `\n\n${v.result}` : ''}`, true);
 }
 /** What a user can pick for a target: every target, its models, and auto (best-ranked first). */

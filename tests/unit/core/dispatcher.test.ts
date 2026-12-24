@@ -134,3 +134,29 @@ test('a named free agent busy with another task: the next one in line takes the 
   s.runner.cancel(first.id); await first.done;
   assert.equal((await (await s.runner.begin('vscode', { target: 'coder', task: 'summarize that', kind: 'summarize' })).done).target, 'coder', 'free again: named, it takes it');
 });
+test('usage limits: a named free tool at its limit goes to the next free one (never a paid one), is not tried again until it resets, and shares its account; the caller is told', async () => {
+  let calls: string[] = [];
+  const quota = 'Rate limit exceeded: free-models-per-day';
+  const tool = (id: string, cost: 'free' | 'metered', empty: string[]): Integration => ({ source: 'builtin', manifest: { manifest: 1, id, name: id.toUpperCase(), roles: ['agent'], cost } as Manifest,
+    module: { async *run(_e, _d, req) { calls.push(`${id}:${req.model ?? ''}`); if (empty.includes(req.model ?? '')) { yield { type: 'error', message: quota }; throw new Error(`${id} exited with 1`); } yield { type: 'done', result: `${id} did it` }; } } });
+  const all = [tool('paid', 'metered', []), tool('one', 'free', ['r/free']), tool('two', 'free', ['r/free']), tool('three', 'free', [])];
+  const acc = { 'r/free': 'r:free' }, dets = all.map(i => ({ ...det(i), name: i.manifest.name, ...(['one', 'two'].includes(i.manifest.id) ? { fallbacks: ['r/free'], accounts: acc } : {}) }));
+  const store = new Store(':memory:'), bus = new Bus(store), settings = new Settings(store), ledger = new Ledger(store), host = fakeEnv({});
+  let dispatcher!: Dispatcher, found = dets;
+  const runner = new Runner({ bus, consent: new Consent(bus), ledger, settings, resultsDir: mkdtempSync(join(tmpdir(), 'as-lim-')), host: () => host, snapshot: () => ({ ...snap, detections: found }), integrations: () => all,
+    route: (s, r, w, f) => dispatcher.route(s, r, w, f), runOn: (_e, id, req, o) => all.find(a => a.manifest.id === id)!.module!.run!(host, dets[0], req, { ...o, inventory: { installed: [], processes: [], listening: [], env: {}, partial: [] } }) });
+  dispatcher = new Dispatcher({ runner, settings, bus, ledger });
+  const ask = async (target: string) => { calls = []; const { id, done } = await runner.begin('cli', { target, task: 't' }); const row = await done; return [row.target, ledger.result(row), runner.notesOf(id).length, calls.join(' ')]; };
+
+  assert.deepEqual(await ask('one'), ['three', 'three did it', 1, 'one:r/free three:'], 'two is on the same account: skipped');
+  assert.deepEqual(await ask('one'), ['three', 'three did it', 1, 'three:'], 'not tried again');
+  assert.deepEqual(await ask('two'), ['three', 'three did it', 1, 'three:']);
+  assert.match(runner.notesOf(ledger.list({ limit: 1 })[0].chainId)[0], /^TWO is at its limit until .* \(Rate limit exceeded: free-models-per-day\): THREE did this instead$/);
+  assert.deepEqual(store.recentEvents(9, 'target.limited').map(e => [e.data.target, e.data.account]), [['one', 'r:free']]);
+  found = dets.filter(d => d.integration !== 'three');
+  await assert.rejects(runner.begin('cli', { target: 'one', task: 't' }), /ONE is at its limit until .*no other free tool can take this/);
+  assert.equal(new Settings(store).limits()['r:free'].why, quota, 'kept across a restart');
+  found = dets.map(d => (d.integration === 'two' ? { ...d, fallbacks: ['r/free', 'own/free'], accounts: { ...acc, 'own/free': 'own:free' } } : d));
+  settings.setLimits({});
+  assert.deepEqual(await ask('two'), ['two', 'two did it', 0, 'two:r/free two:own/free'], 'its own next free option first');
+});

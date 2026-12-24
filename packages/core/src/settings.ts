@@ -1,6 +1,6 @@
 // The one list of core settings keys (typed), stored in the store's kv table, plus each integration's own settings
 // (module `settings`, keys prefixed with its id). Grants live here too.
-import type { Grant, Integration, SettingChoices, SettingDef } from '@agent-spaghetti/sdk';
+import type { Grant, Integration, Limits, SettingChoices, SettingDef } from '@agent-spaghetti/sdk';
 import { JEV_DEFAULTS } from '@agent-spaghetti/sdk';
 import type { Store } from './store.ts';
 
@@ -70,6 +70,9 @@ export class Settings {
   optionsOf(id: string): Record<string, string> {
     return Object.fromEntries(Object.entries(this.defs()).filter(([k]) => k.startsWith(`${id}.`)).map(([k, d]) => [k.slice(id.length + 1), String(this.value(k, d))]));
   }
+  /** Usage limits in force (sdk/limits.ts), kept across restarts; past ones are dropped. */
+  limits(now = Date.now()): Limits { return Object.fromEntries(Object.entries(this.store.getKv<Limits>('limits') ?? {}).filter(([, l]) => l.until > now)); }
+  setLimits(l: Limits): void { this.store.setKv('limits', l); }
   grants(): Grant[] { return this.store.getKv<Grant[]>('grants') ?? []; }
   setGrants(g: Grant[]): void { this.store.setKv('grants', g); }
 }

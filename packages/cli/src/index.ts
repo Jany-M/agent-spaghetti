@@ -182,6 +182,7 @@ export async function run(argv: string[], io: IO, env: NodeJS.ProcessEnv = proce
         const r = await c.call('handback', { run_id: Number(id), result: result.filter(x => x !== '--failed').join(' '), status: failed ? 'failed' : 'done', source: as });
         print(r, () => `run ${id}: result sent`); break;
       }
+      case 'lift': { const r = await c.call('lift', { integration: a1 }); print(r, () => (r.lifted.length ? `${a1} is used again (lifted: ${r.lifted.join(', ')})` : `${a1} is at no usage limit`)); break; }
       case 'cancel': { const r = await c.call('cancel', { id: Number(a1) }); print(r, () => (r.cancelled ? `run ${a1} cancelled` : `run ${a1} is not running`)); break; }
       case 'dismiss': { const r = await c.call('dismiss', { id: Number(a1) }); print(r, () => `run ${a1}: result no longer kept for its caller`); break; }
       case 'label': { const d = [a2, a3].find(x => (DIFFICULTIES as readonly string[]).includes(x ?? '')), k = [a2, a3].find(x => x && x !== d);

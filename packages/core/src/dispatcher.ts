@@ -37,7 +37,7 @@ export class Dispatcher {
     const s = this.d.settings, live = this.d.live?.(), q = live?.queues ?? {}, learn = s.get('routing.learn'), working = new Set(Object.values(live?.runs ?? {}).map(r => r.target));
     return route(c, this.d.runner.targets().filter(t => !without.includes(t.id) && among(t)), { source, learn, stretch: s.get('routing.stretch'),
       web: WEB_KINDS.includes(c.kind) && !c.sources,          // a task that brings its files or a previous result needs no lookup
-      prefer: s.get('routing.prefer'), never: s.get('routing.never'), tiers: s.get('routing.tiers'), models: s.get('delegate.models'),
+      prefer: s.get('routing.prefer'), never: s.get('routing.never'), tiers: s.get('routing.tiers'), models: s.get('delegate.models'), limits: s.limits(),
       stats: summarizeRuns(this.d.ledger.list({ since: 0, limit: STATS_RUNS })), queued: id => (q[id]?.waiting ?? 0) + (q[id]?.running ?? 0), busy: id => working.has(id) });
   }
 
@@ -46,12 +46,13 @@ export class Dispatcher {
     return this.ranking(classify(text), source, [], t => t.kind === 'model' && t.models.length > 0).find(r => !r.skip)?.target;
   }
 
-  /** The request with a target chosen: the model's pick when on, else the ranking's first; never the caller nor `without`. */
-  async route(source: string, req: RunRequest, without: string[] = []): Promise<RunRequest> {
+  /** The request with a target chosen: the model's pick when on, else the ranking's first; never the caller nor `without`; `free`: only free ones
+   *  (a free tool the user named is at its limit: the next free one takes over, never a paid one). */
+  async route(source: string, req: RunRequest, without: string[] = [], free = false): Promise<RunRequest> {
     if (req.target !== AUTO && !this.on()) return req;      // an unknown target stays an error when the dispatcher is off
     const c = classifyRequest(req);
-    const ranked = this.ranking({ ...c, edits: mayEdit({ ...req, kind: c.kind }), sources: !!(req.files?.length || req.context) }, source, without), options = ranked.filter(r => !r.skip).map(r => r.target);
-    if (!options.length) throw new Error(`no target can take this ${c.kind} task now${ranked.length ? ` (${ranked.map(r => `${r.target.id}: ${r.why}`).join('; ')})` : ''} (see: targets)`);
+    const ranked = this.ranking({ ...c, edits: mayEdit({ ...req, kind: c.kind }), sources: !!(req.files?.length || req.context) }, source, without, t => !free || t.cost === 'free'), options = ranked.filter(r => !r.skip).map(r => r.target);
+    if (!options.length) throw new Error(`no ${free ? 'other free tool' : 'target'} can take this ${c.kind} task now${ranked.length ? ` (${ranked.map(r => `${r.target.id}: ${r.why}`).join('; ')})` : ''} (see: targets)`);
     let pick: { target: string; model?: string } = { target: options[0].id }, why = ranked[0].why;
     if (this.on()) {
       const prompt = routePrompt(req.task, options);

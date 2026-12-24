@@ -1,6 +1,6 @@
 // Handlers for the operations declared once in sdk/ops.ts. Per-environment work goes through Services.onEnvs (core/dispatch).
 import type { EnvResult, Grant, LiveState, OpId, OpIO, RunView, SettingsOut, Snapshot, StoredEvent, Target, TraceData } from '@agent-spaghetti/sdk';
-import { AUTO, DIFFICULTIES, EDIT_KINDS, HANDOFF_KINDS, OPS, declaredActions, rankTargets, savings, withCosts, levelsOf, renderConfigReport, toolRows, withGrants, withoutGrants } from '@agent-spaghetti/sdk';
+import { AUTO, DIFFICULTIES, EDIT_KINDS, HANDOFF_KINDS, OPS, declaredActions, rankTargets, savings, targetLimits, withCosts, levelsOf, renderConfigReport, toolRows, withGrants, withoutGrants } from '@agent-spaghetti/sdk';
 import type { Store } from './store.ts';
 import type { Bus } from './bus.ts';
 import type { Loaded } from './registry.ts';
@@ -50,7 +50,7 @@ function replay(s: Services, e: StoredEvent): StoredEvent[] {
   const id = Number(e.data.id), row = s.ledger.get(id), task = s.runner.taskText(id), result = row ? s.ledger.result(row) : undefined;
   const trace = (n: number, ts: number, data: TraceData): StoredEvent => ({ id: -(id * 4 + n), ts, type: 'trace.detail', envId: 'hub', source: 'runner', data: data as never });
   return [...(task !== undefined ? [trace(1, e.ts, { stage: row?.parentRunId ? 'relay' : 'request', text: task, source: row?.source, target: row?.target, runId: id, chainId: row?.chainId ?? id })] : []),
-    ...(row && result !== undefined ? [trace(2, row.ts + (row.durationMs ?? 0), { stage: 'output', text: result, target: row.target, runId: id, chainId: row.chainId ?? id })] : [])];
+    ...(row && result !== undefined ? [trace(2, Math.max(e.ts, row.ts + (row.durationMs ?? 0)), { stage: 'output', text: result, target: row.target, runId: id, chainId: row.chainId ?? id })] : [])];
 }
 const SAVED_RUNS = 5000;                                    // the latest runs the savings count looks at
 export const handlers: Handlers = {
@@ -72,7 +72,7 @@ export const handlers: Handlers = {
       prefs: { auto: s.settings.get('connect.auto'), never: s.settings.get('connect.never') },
       loaded: l.integrations.map(i => ({ id: i.manifest.id, name: i.manifest.name, ...(i.manifest.color ? { color: i.manifest.color } : {}), source: i.source, roles: i.manifest.roles, levels: levelsOf(i, ENGINES), disabled: off.includes(i.manifest.id), setup: !!i.module?.setup,
         ...(i.manifest.detect?.http?.url ? { needsEnv: i.manifest.detect.env ?? [] } : {}), ...(i.manifest.speaks?.openaiClient ? { gatewayClient: i.manifest.speaks.openaiClient.auto ? 'auto' as const : 'manual' as const } : {}) })),
-      costs: s.settings.get('tools.cost'), use: s.settings.get('agents.use'), gateway: { on: !!s.gateway.status().url, routes: s.settings.get('gateway.routes'), keyed: s.gateway.status().clients.map(c => c.id) } }),
+      costs: s.settings.get('tools.cost'), use: s.settings.get('agents.use'), limits: s.settings.limits(), gateway: { on: !!s.gateway.status().url, routes: s.settings.get('gateway.routes'), keyed: s.gateway.status().clients.map(c => c.id) } }),
       rejected: l.rejected };
   },
   switches: async (_i, s) => {
@@ -125,6 +125,13 @@ export const handlers: Handlers = {
   },
   disable: (i, s) => toggle(s, i.id, true),
   enable: (i, s) => toggle(s, i.id, false),
+  lift: (i, s) => {   // the account's limit goes too, so the other tools on it are used again as well
+    const t = s.runner.targets().find(x => x.id === need(i.integration, 'integration'));
+    if (!t) throw new Error(`${i.integration} takes no tasks now (see: targets)`);
+    const keys = targetLimits(t), now = s.settings.limits(), lifted = Object.keys(now).filter(k => keys.includes(k));
+    s.settings.setLimits(Object.fromEntries(Object.entries(now).filter(([k]) => !keys.includes(k))));
+    return { lifted };
+  },
   report: (_i, s) => {
     const snap = snapshot(s);
     if (!snap) throw new Error('no scan yet; run: agent-spaghetti scan');
@@ -277,7 +284,8 @@ function chainView(s: Services, chainId: number): RunView {
   if (!first) throw new Error(`no run ${chainId}`);
   const last = hops[hops.length - 1];
   const run = { ...last, delivered: first.delivered, ...(s.runner.wait(chainId) ? { outcome: 'running' as const } : {}) };
-  return { id: chainId, run, result: run.outcome === 'running' ? undefined : s.ledger.result(last) };
+  const notes = s.runner.notesOf(chainId);
+  return { id: chainId, run, ...(notes.length ? { notes } : {}), result: run.outcome === 'running' ? undefined : s.ledger.result(last) };
 }
 export const routesFor = (s: Services): Route[] => (Object.keys(OPS) as OpId[]).map(id => ({
   method: OPS[id].method, path: OPS[id].path, handle: (input: Record<string, unknown>) => (handlers[id] as (i: unknown, s: Services) => unknown)(input, s) }));

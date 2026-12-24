@@ -92,7 +92,8 @@ export interface Detection {
   connected?: boolean;   // clients only: agent-spaghetti's MCP server is in the tool (undefined = cannot connect here)
   unready?: string;      // agents: why it cannot take tasks now (e.g. the model server it uses is down); not a target until a scan finds it ready
   uses?: string;         // agents: the model it is set to use (`<provider> · <model>`), read from its own config (manifest `uses`)
-  fallback?: string;     // agents: the free model a task passes when none is set (manifest `uses.free`)
+  fallbacks?: string[];  // agents: the models a task passes, in order (the next when one is at its limit; '' = the tool's own setting): manifest `uses` free options
+  accounts?: Record<string, string>;   // agents: whose quota each of those models uses (sdk/limits.ts accountName): one account can stand behind several tools
   loads?: string;        // agents: a task would load this local model of its own, not loaded now (routing: never beside another loaded model)
 }
 export interface AgentInfo { id: string; integration: string; name: string; envId: string; provider?: string; model?: string; endpoint?: string; isDefault?: boolean;
@@ -109,7 +110,7 @@ export const EVENT_TYPES = [
   'scan.completed', 'scan.integration_error', 'env.status', 'backend.detected', 'agent.detected',
   'session.started', 'session.updated', 'session.ended', 'backend.changed', 'tool.changed', 'switch.changed', 'permission.pending',
   'consent.requested', 'consent.answered', 'consent.expired', 'tool.checked',
-  'run.started', 'run.event', 'run.finished', 'run.delivered', 'dispatcher.action', 'backend.queue', 'client.hook', 'client.connected',
+  'run.started', 'run.event', 'run.finished', 'run.delivered', 'dispatcher.action', 'target.limited', 'backend.queue', 'client.hook', 'client.connected',
   'debug.capture',                         // setting `debug` on: what a request looked like (redacted, stored; for finding out how a tool talks to us)
   'trace.detail',                          // the live detail channel: redacted, streamed live, never stored (ADR 0007)
 ] as const;
@@ -171,7 +172,8 @@ export type Delivery = 'inline' | 'resumed' | 'injected' | 'unread' | 'read';
 export interface Target { id: string; name: string; kind: 'model' | 'agent'; cost: Cost; envId: string; models: string[]; engine: 'openai' | 'acp' | 'module' | 'chat'; resumable: boolean;
   costs?: Record<string, Cost>;   // agents (in models) whose cost is not the tool's
   web?: true;            // it can look things up online (manifest `abilities`)
-  fallback?: string;     // Detection.fallback
+  fallbacks?: string[];  // Detection.fallbacks
+  accounts?: Record<string, string>;   // Detection.accounts, and its agents' (by name)
   loads?: string }       // Detection.loads
 export interface Ctx { signal: AbortSignal; inventory: Inventory; pollMs?: number; runId?: number }   // runId: set for run(), so nested delegations link to it
 export interface Switch { id: string; label: string; on: boolean; envId: string; integration: string }

@@ -2,7 +2,7 @@
 // Endpoints: env override → ports the tool's processes listen on → manifest default, on every host candidate.
 import type { BackendInfo, Ctx, Detection, Environment, Install, Inspection, Integration, Inventory, Manifest } from '@agent-spaghetti/sdk';
 import { extrasThere } from '../connect.ts';
-import { fillEnv, firstNumber, freeModel, programOf, levelsOf, parseJson, parseJsonc, pick, pluginDir, samePath, wildcard, type Engines } from '@agent-spaghetti/sdk';
+import { accountName, fillEnv, firstNumber, freeModel, programOf, levelsOf, parseJson, parseJsonc, pick, pluginDir, samePath, wildcard, type Engines } from '@agent-spaghetti/sdk';
 
 type Detect = NonNullable<Manifest['detect']>;
 export const ENGINES: Engines = { openai: true, acp: false };    // openai: engine/openai.ts (Phase 3); acp arrives in Phase 5
@@ -126,10 +126,14 @@ async function usesOf(env: Environment, u: NonNullable<Manifest['uses']>, d: Det
   const root = parseJsonc(await env.readFile(u.config).catch(() => null)) ?? {};
   const get = (path: string) => { const v = pick(root, path.replace(/\{([^}]+)\}/g, (_, k) => String(pick(root, k) ?? ''))); return typeof v === 'string' && v ? v : undefined; };
   const model = get(u.model), provider = u.provider ? get(u.provider) : undefined;
-  if (model) return { uses: [provider, model].filter(Boolean).join(' · '), cost: freeModel(model) ? 'free' : 'unknown', why: `${d.why} · set to ${[provider, model].filter(Boolean).join(' · ')}` };
+  const account = (id: string, by = id.includes('/') ? id.split('/')[0] : '') => by && accountName(by, freeModel(id));
+  const accounts = (ids: Array<[string, string]>) => ({ accounts: Object.fromEntries(ids.filter(([, a]) => a)) });
+  // a free model of its own keeps the documented free option as a spare for when it is at its limit
+  if (model) return { ...accounts([['', account(model, provider)], ...(freeModel(model) && u.free ? [[u.free, account(u.free)] as [string, string]] : [])]), ...(freeModel(model) && u.free ? { fallbacks: ['', u.free] } : {}),
+    uses: [provider, model].filter(Boolean).join(' · '), cost: freeModel(model) ? 'free' : 'unknown', why: `${d.why} · set to ${[provider, model].filter(Boolean).join(' · ')}` };
   const keyed = u.keyed && !!pick(parseJsonc(await env.readFile(u.keyed.file).catch(() => null)), u.keyed.key) ? u.keyed.free : undefined;   // existence only
-  const free = keyed ?? u.free;
-  if (free) return { fallback: free, cost: 'free', why: `${d.why} · no model set: free ${free}${keyed ? ' (your key)' : ''}` };
+  const options = [keyed, u.free].filter((x): x is string => !!x), free = options[0];
+  if (free) return { fallbacks: options, ...accounts(options.map(x => [x, account(x)])), cost: 'free', why: `${d.why} · no model set: free ${free}${keyed ? ' (your key)' : ''}` };
   return {};
 }
 

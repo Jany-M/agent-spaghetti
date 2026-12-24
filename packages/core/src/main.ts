@@ -76,7 +76,7 @@ export async function runDaemon(env: NodeJS.ProcessEnv = process.env, o: DaemonO
   const host = () => entries.find(e => e.env)?.env ?? null;
   const runner: Runner = new Runner({ bus, consent, ledger, settings, resultsDir: join(dir, 'results'), host, snapshot: () => withCosts(store.loadSnapshot<Snapshot>('scan'), settings.get('tools.cost')),
     integrations: () => loaded.integrations.filter(i => !settings.get('disabled').includes(i.manifest.id)),
-    route: (source, req, without): Promise<RunRequest> => dispatcher.route(source, req, without),
+    route: (source, req, without, free): Promise<RunRequest> => dispatcher.route(source, req, without, free),
     async *runOn(envId, id, req, ro) {
       const e = entries.find(x => x.status.id === envId);
       if (!e) throw new Error(`environment ${envId} is gone (rescan)`);

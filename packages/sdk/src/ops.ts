@@ -28,6 +28,7 @@ export const OPS = {
   setting:      { method: 'POST', path: '/v1/setting', gui: 'settings',      usage: 'set <key> <value>',        summary: 'Change a setting (lists: comma separated)' },
   disable:      { method: 'POST', path: '/v1/disable', gui: 'tools',      usage: 'disable <integration>',    summary: 'Skip an integration in scans' },
   enable:       { method: 'POST', path: '/v1/enable', gui: 'tools',       usage: 'enable <integration>',     summary: 'Scan a disabled integration again' },
+  lift:         { method: 'POST', path: '/v1/lift', gui: 'tools',         usage: 'lift <integration>',       summary: 'Use a tool again before its usage limit resets (e.g. you bought credits)' },
   report:       { method: 'GET',  path: '/v1/report', gui: 'settings',       usage: 'report [--out <file>]',    summary: 'Machine configuration report (Markdown)' },
   consent:      { method: 'POST', path: '/v1/consent', gui: 'home',      usage: 'answer <id> allow|deny [once|job|always]', summary: 'Answer a question waiting for you (ids: status)' },
   shutdown:     { method: 'POST', path: '/v1/shutdown', gui: 'tray-menu',     usage: 'shutdown',                 summary: 'Stop the daemon' },
@@ -87,6 +88,7 @@ export interface OpIO {
   setting: { in: { key: string; value: string }; out: SettingsOut };
   disable: { in: { id: string }; out: { disabled: string[] } };
   enable: { in: { id: string }; out: { disabled: string[] } };
+  lift: { in: { integration: string }; out: { lifted: string[] } };
   report: { in: {}; out: { markdown: string } };
   consent: { in: { id: string; allow: boolean; scope?: ConsentScope }; out: { ok: true } };
   shutdown: { in: {}; out: { stopping: true } };
@@ -112,6 +114,6 @@ export interface OpIO {
 export type SettingsOut = Record<string, { value: unknown; help: string; choices?: Array<{ value: string; label: string }> }>;
 /** The model gateway as the Tools panel and `gateway` show it (port 0 = off). */
 export interface GatewayStatus { port: number; url: string | null; clients: Array<{ id: string; since: number }> }
-export interface RunView { id: number; run: RunRow; result?: string }
+export interface RunView { id: number; run: RunRow; result?: string; notes?: string[] }   // notes: another target than the named one did it, and why
 export type ConnectResult = import('./types.ts').Connected & { integration: string; envId: string };
 export const STREAM_PATH = '/v1/events/stream';

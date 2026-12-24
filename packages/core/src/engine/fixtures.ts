@@ -21,7 +21,7 @@ export async function runFixture(i: Integration, c: FixtureCase): Promise<string
   if (e.connectable !== undefined) eq('connectable', d.connectable, e.connectable);
   if (e.connected !== undefined) eq('connected', d.connected, e.connected);
   if (e.cost !== undefined) eq('cost', d.cost, e.cost);
-  if (e.fallback !== undefined) eq('fallback', d.fallback ?? null, e.fallback);
+  if (e.fallback !== undefined) eq('fallback', d.fallbacks?.[0] || null, e.fallback);
   if (e.levels) eq('levels', d.levels, e.levels);
   if (e.installs !== undefined) eq('installs', d.installs.length, e.installs);
   if (e.why && !new RegExp(e.why, 'i').test(d.why)) diffs.push(`why: "${d.why}" does not match /${e.why}/`);

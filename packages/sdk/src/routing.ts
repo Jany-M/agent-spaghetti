@@ -2,6 +2,7 @@
 // queued) and the ranking for one task (route). No tool is preferred by name: among equals the input order (the scan's) stays.
 import type { AgentInfo, Classification, Cost, Detection, Difficulty, RunRequest, RunRow, Target, TaskKind } from './types.ts';
 import { DIFFICULTIES, TASK_KINDS } from './types.ts';
+import { limitFor, limitOf, limitText, type Limit, type Limits } from './limits.ts';
 import JEV from './jev-defaults.json' with { type: 'json' };
 /** The shipped defaults (word lists, thresholds, routing data), shown read-only in the Routing panel. */
 export const JEV_DEFAULTS = JEV;
@@ -101,9 +102,6 @@ export const agentOn = (a: Pick<AgentInfo, 'id' | 'off'>, use: string[] = []) =>
   const set = use.find(x => x.startsWith(`${a.id}=`))?.slice(a.id.length + 1);
   return set ? set === 'on' : !a.off;
 };
-/** For a tool whose own default would load a local model of its own (`loads`): its first agent in use that does not spend a paid
- *  account, which takes its tasks instead. */
-export const fallbackAgent = (t: Pick<Target, 'kind' | 'models' | 'costs' | 'cost'>) => t.kind === 'agent' ? t.models.find(m => (t.costs?.[m] ?? t.cost) !== 'metered') : undefined;
 /** The owner's model for an agent target (`delegate.models`, `<target>[:<kind>|:<difficulty>]=<model>`): the most specific entry,
  *  kind before difficulty before the plain one (e.g. `<agent>:research=<its researcher>`, `<agent>:heavy=<its strongest model>`). */
 export function ownModel(list: string[], target: string, kind?: string, difficulty?: string): string | undefined {
@@ -112,15 +110,24 @@ export function ownModel(list: string[], target: string, kind?: string, difficul
     if (hit) return hit.slice(key!.length + 1);
   }
 }
+/** The model (or agent) a task that names none uses on a target: the owner's (`models`: delegate.models); for a tool whose default would load a
+ *  local model of its own (`loads`) its unpaid agents; its free options; its own default (undefined). The first one not at its limit; `limit` when all are. */
+export function pickModel(t: Target, o: { models?: string[]; limits?: Limits; kind?: string; difficulty?: string } = {}): { model?: string; limit?: Limit } {
+  const own = t.kind === 'agent' ? ownModel(o.models ?? [], t.id, o.kind, o.difficulty) : undefined;
+  const agents = t.kind === 'agent' && t.loads ? t.models.filter(m => (t.costs?.[m] ?? t.cost) !== 'metered') : [];
+  const list = [...(own && (!t.models.length || t.models.includes(own)) ? [own] : []), ...agents, ...(t.fallbacks ?? (agents.length ? [] : ['']))];   // own: one of its agents that is off is not used
+  const free = list.find(m => !limitFor(o.limits ?? {}, t, m));
+  return free === undefined ? { model: list[0] || undefined, limit: limitFor(o.limits ?? {}, t, list[0]) } : { model: free || undefined };
+}
 /** A target's past runs of one kind: `rate` = share that went well, recency-weighted (half-life `route.halfLifeDays`). */
 export interface RunStats { runs: number; rate: number; bad: number; medianMs?: number }
 export const statKey = (kind: string, target: string) => `${kind} ${target}`;
 /** Per kind and target, from the run record (computed on read). Failed = error, or graded Bad or Redo; denied, expired and cancelled
- *  runs say nothing about the target and are left out. Ungraded finished runs count as fine. */
+ *  runs, and those stopped by a usage limit, say nothing about how well the target works and are left out. Ungraded finished runs count as fine. */
 export function summarizeRuns(rows: RunRow[], now = Date.now()): Record<string, RunStats> {
   const cells: Record<string, { w: number; ok: number; n: number; bad: number; ms: number[] }> = {};
   for (const r of rows) {
-    if (r.outcome !== 'done' && r.outcome !== 'error') continue;
+    if ((r.outcome !== 'done' && r.outcome !== 'error') || (r.outcome === 'error' && limitOf(r.error ?? ''))) continue;
     const c = cells[statKey(r.kind, r.target)] ??= { w: 0, ok: 0, n: 0, bad: 0, ms: [] }, w = 0.5 ** ((now - r.ts) / (R.halfLifeDays * 864e5));
     const graded = r.verdict === 'down' || r.verdict === 'redo';
     c.w += w; c.n++; if (graded) c.bad++;
@@ -132,7 +139,7 @@ export function summarizeRuns(rows: RunRow[], now = Date.now()): Record<string, 
 }
 /** How to rank (settings `routing.*`, the run record, live queues). `source`: the caller, never its own target. */
 export interface RouteOpts { source?: string; web?: boolean;   // web: the task needs to look things up online (a webKind without its own sources)
-  stats?: Record<string, RunStats>; learn?: boolean; models?: string[];   // models: setting delegate.models
+  stats?: Record<string, RunStats>; learn?: boolean; models?: string[]; limits?: Limits;   // models: setting delegate.models
   stretch?: boolean; prefer?: string[]; never?: string[]; tiers?: string[]; queued?(id: string): number;
   busy?(id: string): boolean }                              // an agent working on another task now
 /** One target for one task: its tier, why it sits where it does, its history; `skip` when it may not take the task. */
@@ -144,7 +151,7 @@ const pct = (s: RunStats) => `${s.runs} ${s.runs === 1 ? 'run' : 'runs'}, ${Math
  *  (biggest first); a task that needs the web goes to unpaid targets that have it, then unpaid ones without, then paid ones; within those cheapest first,
  *  then better history for this kind (with `learn`, from `route.minRuns` runs), then the shortest queue, then the scan's order.
  *  Targets that may not take it (the caller, `never` for the kind, a model when the task edits files: permissions mayEdit, an agent that
- *  would load its own local model beside one already loaded) come last with `skip`. */
+ *  would load its own local model beside one already loaded, one at its usage limit) come last with `skip`. */
 const BUSY_RANK = (COST_RANK.unknown + COST_RANK.metered) / 2;   // a busy free agent: after every idle free or unknown one, before paid
 export function route(c: { kind: TaskKind; difficulty: Difficulty; edits?: boolean }, targets: Target[], o: RouteOpts = {}): Ranked[] {
   // a frontier kind asks for the strongest target whatever its size (its own difficulty still picks the agent's model: delegate.models)
@@ -155,10 +162,11 @@ export function route(c: { kind: TaskKind; difficulty: Difficulty; edits?: boole
     // a free agent busy with another task does one thing at a time: it goes after the idle ones of its class (just before the paid
     // ones), so nothing waits on it; paid agents (a provider's servers) take tasks side by side
     const tier = tierOf(t, o.tiers), s = o.stats?.[statKey(c.kind, t.id)], busy = t.kind === 'agent' && t.cost !== 'metered' && !!o.busy?.(t.id);
-    const preferred = prefer.includes(t.id) && !busy;
+    const preferred = prefer.includes(t.id) && !busy, pick = pickModel(t, { models: o.models, limits: o.limits, kind: c.kind, difficulty: c.difficulty });
     const skip = t.id === o.source ? 'the caller itself' : never.includes(t.id) ? `never for ${c.kind} (your choice)`
       : c.edits && t.kind !== 'agent' ? 'edits files: needs an agent'
-      : t.loads && loaded && !preferred && !ownModel(o.models ?? [], t.id, c.kind, c.difficulty) && !fallbackAgent(t) ? `would load ${t.loads} while ${loaded.name} has a model loaded (name it as the target to do that)` : undefined;
+      : pick.limit ? limitText(pick.limit)
+      : t.loads && loaded && !preferred && !pick.model ? `would load ${t.loads} while ${loaded.name} has a model loaded (name it as the target to do that)` : undefined;
     const fit = level(tier) >= need ? 0 : stretch && t.cost === 'free' && level(tier) === need - 1 ? 1 : 2;
     const offline = !!o.web && !t.web, paid = t.cost === 'metered';
     const history = o.learn && s && s.runs >= R.minRuns ? s.rate : 0.5;      // unknown sits between a good and a bad record

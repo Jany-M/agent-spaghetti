@@ -24,6 +24,7 @@ export interface ToolsProps {
   onSetup(id: string, o: { check?: boolean; dryRun?: boolean }): void;
   onSwitch(s: Switch, on: boolean): void; onGrant(id: string, a: DeclaredAction, mode: Mode | null): void;
   onModel(id: string, model: string): void; onKey(id: string, create: boolean): void; onGatewayTest(id: string): void; onCost(id: string, cost: Cost | ''): void;
+  onLift(id: string): void;                            // use it again before its usage limit resets
   onAgent(id: string, on: boolean): void;              // one of a tool's own agents used or not (agents.use)
 }
 
@@ -51,6 +52,8 @@ function Row({ r, p }: { r: ToolRow; p: ToolsProps }) {
     r.parts ? h('div', { className: 'parts' }, ...r.parts.map(x => h('span', { key: x.path, className: `part${r.uses === x.kind ? ' used' : ''}`, title: `${x.path}${r.uses === x.kind
       ? (x.kind === 'cli' ? '\nAgent Spaghetti runs tasks through this program' : '\nAgent Spaghetti works with this program') : ''}${x.inApp ? '\nIt comes with the app: uninstalling the app removes it' : ''}` }, partLabel(x, r.uses)))) : null,
     h('div', { className: 'why' }, [r.why, r.envs.join(', ')].filter(Boolean).join(' · ')),
+    r.limit ? h('div', { className: 'row' }, h('span', { className: 'state stopped', title: 'Its tasks go to the next free tool until then' }, r.limit),
+      h('button', { disabled: busy, title: 'Use it again now, e.g. after buying credits', onClick: () => p.onLift(r.id) }, 'Try again now')) : null,
     r.agents ? h('div', { className: 'sub' }, h('h3', null, 'Its agents'), ...r.agents.map(a =>
       h('label', { key: a.id, className: 'check', title: a.off ? `Off unless you turn it on: ${a.off}` : 'Used for tasks' },
         h('input', { type: 'checkbox', checked: a.on, disabled: busy, onChange: () => p.onAgent(a.id, !a.on) }),
@@ -129,6 +132,7 @@ export function ToolsPanel({ bridge }: { bridge: Bridge }) {
     rows, busy, error: error ?? tools.error, closed, output, details, gatewayUrl: gateway.data?.url ?? null,
     models: (targets.data ?? []).filter(t => t.kind === 'model').flatMap(t => t.models.map(m => `${t.id}:${m}`)),
     onCost: (id, cost) => act(`cost ${id}`, async () => { await bridge.call('setting', { key: 'tools.cost', value: costList((settings.data?.['tools.cost']?.value as string[]) ?? [], id, cost).join(',') }); await settings.reload(); }),
+    onLift: id => act(`lift ${id}`, () => bridge.call('lift', { integration: id })),
     onAgent: (id, on) => act(`agent ${id}`, async () => { await bridge.call('setting', { key: 'agents.use', value: costList((settings.data?.['agents.use']?.value as string[]) ?? [], id, on ? 'on' : 'off').join(',') }); await Promise.all([settings.reload(), tools.reload()]); }),
     onModel: (id, model) => act(`model ${id}`, () => bridge.call('gatewayClient', { integration: id, model })),
     onGatewayTest: id => act(`gateway ${id}`, async () => { const r = (await bridge.call('gatewayClient', { integration: id, test: true })).test!; show(id, { ok: r.ok, lines: r.lines }); }),
