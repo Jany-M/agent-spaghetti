@@ -192,6 +192,7 @@ A paid model asks first, like hand-offs. Every request is in **Runs**.
 - **OpenClaw:** Tools → OpenClaw → **Set up** installs its multi-step workflow pack (roles, settings, helpers; **Dry run** first if you like, **Check** any time). It needs a running OpenClaw gateway and `python3` on its host. The model it uses is the setting `openclaw.model`: `auto` (keep the current one while it answers, else the best loaded local model), `keep`, or `<server>:<model>` from `targets`.
 - **Cursor:** cannot use a local model/endpoint as its own model (its servers can't reach your machine), so it works through hand-offs instead: the `/delegate` command, plain words, or the `>>` shortcut.
 - **Hermes Agent:** its profiles show as its agents (`hermes -p <name>` with that profile's model, so nothing loads locally). Its own local model starts when a task needs it (the first answer can take a few minutes).
+- **Cline** changes files only in folders you trust: run `cline` once in the project folder and accept. Until then its editing tasks fail at once and go to the next free tool.
 - **VS Code**'s inline completions stay with GitHub.
 
 ## License
