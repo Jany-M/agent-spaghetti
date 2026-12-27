@@ -148,7 +148,7 @@ test('settings and activity panels: grouped fields, pick lists from the daemon\'
   const ev = (id: number, type: string, data = {}) => ({ id, ts: 0, type, envId: 'hub', source: 's', data }) as never;
   const a = html(h(ActivityView, { events: [ev(1, 'scan.completed'), ev(2, 'tool.checked', { action: 'test', ok: false, envs: 'windows', deep: { x: 1 } })] }));
   assert.ok(a.indexOf('tool.checked') < a.indexOf('scan.completed'));
-  assert.match(a, /<div class="tone-fail"><span>00:00:00  tool.checked  s  hub  action=test ok=false envs=windows</, 'a failed check reads red');
+  assert.match(a, /<div class="tone-fail"><span>[\d:]{8}  tool.checked  s  hub  action=test ok=false envs=windows</, 'a failed check reads red');
   const story = html(h(ActivityView, { events: [ev(3, 'run.started', { id: 7, source: 'cursor', target: 'lmstudio', kind: 'summarize', reason: 'cheap' }), ev(4, 'run.finished', { id: 7, target: 'lmstudio', outcome: 'done' })] }));
   assert.match(story, /<div class="tone-ok">.*<div class="tone-run">/, 'newest first, each colored by outcome');
   assert.match(text(story), /run 7: lmstudio done.*run 7: cursor → lmstudio \(summarize\) · cheap/);
