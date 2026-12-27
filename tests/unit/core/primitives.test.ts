@@ -77,7 +77,7 @@ test('spawnLines exited settles when the child ends on its own while a detached 
 test('npm .cmd shims run what they start (node + script, or an .exe) without cmd.exe, so a task can be an argument', () => {
   const js = '@ECHO off\r\nIF EXIST "%dp0%\\node.exe" (\r\n  SET "_prog=%dp0%\\node.exe"\r\n) ELSE (\r\n  SET "_prog=node"\r\n)\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & "%_prog%"  "%dp0%\\node_modules\\cline\\bin\\cline.js" %*\r\n';
   const a = npmShimTarget(js, '/npm', 'node')!;
-  assert.equal(a.file, 'node'); assert.match(a.pre[0], /^\/npm[\\/]node_modules\\cline\\bin\\cline\.js$/);
+  assert.equal(a.file, 'node'); assert.match(a.pre[0], /^[\\/]npm[\\/]node_modules\\cline\\bin\\cline\.js$/);
   assert.match(npmShimTarget('@ECHO off\r\n"%~dp0%\\node_modules\\x\\bin\\x.exe"   %*\r\n', '/npm')!.file, /x\.exe$/);
   assert.equal(npmShimTarget('@echo off\r\necho hi\r\n', '/npm'), null, 'any other batch file: cmd.exe as before');
 });
